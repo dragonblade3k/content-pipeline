@@ -8,6 +8,7 @@ right implementation.
 """
 
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -378,3 +379,119 @@ def test_concat_entry_escapes_a_single_quote_in_the_path():
 )
 def test_concat_entry_round_trips_every_path_unchanged(path):
     assert _parsed_back(path) == path
+
+# ffmpeg failure reporting. Every pass in stage 4 captured ffmpeg's stderr
+# and then dropped it, so the two ways a pass fails both arrived without the
+# one piece of information that explains them. tts.py already settled what
+# the answer looks like for a subprocess backed stage; these pin the same
+# contract for this one.
+
+
+def _ffmpeg_exiting(monkeypatch, returncode, stderr):
+    """Stand in for a real ffmpeg that exits non-zero. A shell script cannot
+    play ffmpeg here, because _run_ffmpeg passes -hide_banner and sh refuses
+    it, so the failure under test is injected at subprocess.run instead."""
+    def failing(cmd, **kwargs):
+        raise subprocess.CalledProcessError(returncode, cmd, b"", stderr)
+
+    monkeypatch.setattr(video.subprocess, "run", failing)
+
+
+def test_run_ffmpeg_surfaces_ffmpegs_own_stderr(monkeypatch):
+    """A failing pass used to arrive as an argv dump plus "returned non-zero
+    exit status 1", with the line naming the actual problem discarded."""
+    _ffmpeg_exiting(monkeypatch, 1, b"[mov] moov atom not found\nbad.mp4: Invalid data found")
+
+    with pytest.raises(RuntimeError) as excinfo:
+        video._run_ffmpeg(["ffmpeg", "-y", "-i", "bad.mp4", "out.mp4"])
+    message = str(excinfo.value)
+    assert "moov atom not found" in message
+    assert "Invalid data found" in message
+    assert "exit status 1" in message
+
+
+def test_run_ffmpeg_keeps_only_the_tail_of_a_long_stderr(monkeypatch):
+    """ffmpeg is chatty on the way to an error. The last lines are the ones
+    that say what broke."""
+    noise = b"\n".join(b"  configuration: --enable-everything" for _ in range(40))
+    _ffmpeg_exiting(monkeypatch, 1, noise + b"\nheight not divisible by 2")
+
+    with pytest.raises(RuntimeError) as excinfo:
+        video._run_ffmpeg(["ffmpeg", "-y", "out.mp4"])
+    message = str(excinfo.value)
+    assert "height not divisible by 2" in message
+    assert message.count("configuration") <= 9
+
+
+def test_run_ffmpeg_names_the_output_of_the_pass_that_failed(monkeypatch):
+    """Four different passes call ffmpeg. The output path is what tells them
+    apart, and ffmpeg's own grammar puts it last."""
+    _ffmpeg_exiting(monkeypatch, 1, b"some failure")
+
+    with pytest.raises(RuntimeError, match=r"_no_music\.mp4"):
+        video._run_ffmpeg(
+            ["ffmpeg", "-y", "-f", "concat", "-i", "concat.txt", "/tmp/_no_music.mp4"]
+        )
+
+
+def test_run_ffmpeg_reports_an_empty_stderr_rather_than_an_empty_message(monkeypatch):
+    _ffmpeg_exiting(monkeypatch, 2, b"")
+
+    with pytest.raises(RuntimeError, match="wrote nothing to stderr"):
+        video._run_ffmpeg(["ffmpeg", "-y", "out.mp4"])
+
+
+def test_run_ffmpeg_names_a_missing_binary_and_how_to_install_it(monkeypatch):
+    """ffmpeg is absent on a stock Windows or macOS machine, which used to
+    surface as a bare FileNotFoundError naming the executable only."""
+    def missing_binary(*args, **kwargs):
+        raise FileNotFoundError(2, "No such file or directory", "ffmpeg")
+
+    monkeypatch.setattr(video.subprocess, "run", missing_binary)
+
+    with pytest.raises(FileNotFoundError) as excinfo:
+        video._run_ffmpeg(["ffmpeg", "-y", "out.mp4"])
+    message = str(excinfo.value)
+    assert "ffmpeg" in message
+    assert "apt-get install -y ffmpeg" in message
+
+
+def test_run_ffmpeg_hides_the_banner_without_touching_the_rest_of_the_argv():
+    """The banner would otherwise fill the captured tail and push the real
+    error out of it. It goes in here so no call site has to remember it."""
+    seen = {}
+
+    def record(cmd, **kwargs):
+        seen["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    original = video.subprocess.run
+    video.subprocess.run = record
+    try:
+        video._run_ffmpeg(["ffmpeg", "-y", "-i", "in.png", "out.mp4"])
+    finally:
+        video.subprocess.run = original
+
+    assert seen["cmd"] == ["ffmpeg", "-hide_banner", "-y", "-i", "in.png", "out.mp4"]
+
+
+def test_assemble_video_reports_a_failing_concat_instead_of_an_argv_dump(monkeypatch, tmp_path):
+    """The concat pass is the last thing in a run, so its message is the one
+    a user is most likely to be left holding."""
+    monkeypatch.setattr(
+        video, "_render_line_segment",
+        lambda vl, label, background, work_dir, index: tmp_path / f"segment_{index}.mp4",
+    )
+
+    def failing_ffmpeg(cmd, **kwargs):
+        raise subprocess.CalledProcessError(1, cmd, b"", b"concat.txt: Invalid data found")
+
+    monkeypatch.setattr(video.subprocess, "run", failing_ffmpeg)
+
+    with pytest.raises(RuntimeError, match="Invalid data found"):
+        video.assemble_video(
+            [_stub_line(tmp_path)],
+            label="senna",
+            work_dir=tmp_path / "frames",
+            out_path=tmp_path / "out.mp4",
+        )

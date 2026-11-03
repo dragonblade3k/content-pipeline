@@ -141,7 +141,13 @@ python3 cli.py --topic max_verstappen-2024
 ```bash
 pip install -r requirements.txt
 sudo apt-get install -y espeak-ng   # local voice synthesis, no key required
+sudo apt-get install -y ffmpeg      # encodes and stitches every clip, always required
 ```
+
+`ffmpeg` is not optional and it is not bundled with anything above it. Stage 4
+shells out to it for every segment, for the concat, and for the music mix, so a
+machine without it gets through research, script, voice and every rendered frame
+before the first encode fails.
 
 ## Run it
 
