@@ -295,6 +295,54 @@ def render_caption_frame(text: str, label: str, out_path: Path) -> Path:
     return out_path
 
 
+def _run_ffmpeg(cmd: List[str]) -> None:
+    """
+    Run one ffmpeg pass and turn its two failure modes into the kind of
+    error the rest of this project raises.
+
+    Same shape, and for the same reason, as _run_voice_tool in tts.py.
+    Every stage that leans on something external says what went wrong
+    and what to do about it; the four ffmpeg passes in this module were
+    the last place that did not. `capture_output=True` sends ffmpeg's
+    own stderr somewhere nobody reads it, so a pass that failed
+    surfaced as CalledProcessError's default string: a twenty element
+    argv dump followed by "returned non-zero exit status 1", with the
+    one line that said "Invalid data found when processing input"
+    discarded. A missing binary surfaced as a bare FileNotFoundError
+    naming the executable, which is the normal state of a stock Windows
+    or macOS machine, where ffmpeg is not installed and the README's
+    Setup block never said to install it.
+
+    This stage is the worst one to lose a message in. Encoding is the
+    end of a run, so on the voxel background hundreds of full 1080x1920
+    frames per line are already drawn and spent by the time ffmpeg is
+    reached.
+
+    The output path identifies which of the four passes failed. ffmpeg's
+    own grammar puts it last, so cmd[-1] is it. -hide_banner is added
+    here rather than at the call sites: it drops the version and build
+    banner that would otherwise fill the captured tail, and suppresses
+    nothing else.
+    """
+    cmd = [cmd[0], "-hide_banner", *cmd[1:]]
+    try:
+        subprocess.run(cmd, check=True, capture_output=True)
+    except FileNotFoundError as e:
+        raise FileNotFoundError(
+            f"'{cmd[0]}' is not installed or not on PATH. Every clip is "
+            "encoded and stitched with it. Install it with: "
+            "sudo apt-get install -y ffmpeg"
+        ) from e
+    except subprocess.CalledProcessError as e:
+        detail = (e.stderr or b"").decode("utf-8", "replace").strip()
+        tail = "\n".join(detail.splitlines()[-10:])
+        raise RuntimeError(
+            f"'{cmd[0]}' failed with exit status {e.returncode} while "
+            f"writing {cmd[-1]}."
+            + (f" It reported:\n{tail}" if tail else " It wrote nothing to stderr.")
+        ) from e
+
+
 def _render_line_segment(vl: VoiceLine, label: str, background: BackgroundRenderer,
                           work_dir: Path, index: int) -> Path:
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -304,7 +352,7 @@ def _render_line_segment(vl: VoiceLine, label: str, background: BackgroundRender
     if fps <= 1:
         frame_path = work_dir / f"frame_{index:02d}.png"
         _draw_caption(background.frame(0, 0.0), vl.text, label).save(frame_path)
-        subprocess.run(
+        _run_ffmpeg(
             [
                 "ffmpeg", "-y",
                 "-loop", "1", "-i", str(frame_path),
@@ -314,8 +362,7 @@ def _render_line_segment(vl: VoiceLine, label: str, background: BackgroundRender
                 "-pix_fmt", "yuv420p",
                 "-shortest",
                 str(segment_path),
-            ],
-            check=True, capture_output=True,
+            ]
         )
         return segment_path
 
@@ -327,7 +374,7 @@ def _render_line_segment(vl: VoiceLine, label: str, background: BackgroundRender
         img = _draw_caption(background.frame(f, elapsed), vl.text, label)
         img.save(frame_dir / f"f_{f:04d}.png")
 
-    subprocess.run(
+    _run_ffmpeg(
         [
             "ffmpeg", "-y",
             "-framerate", str(fps), "-i", str(frame_dir / "f_%04d.png"),
@@ -337,8 +384,7 @@ def _render_line_segment(vl: VoiceLine, label: str, background: BackgroundRender
             "-pix_fmt", "yuv420p",
             "-shortest",
             str(segment_path),
-        ],
-        check=True, capture_output=True,
+        ]
     )
     return segment_path
 
@@ -372,7 +418,7 @@ def _mix_in_music(video_path: Path, music_path: Path, out_path: Path) -> Path:
     under the narration, and mixes rather than replaces the narration
     track. Video stream is copied untouched, only audio is re-encoded.
     """
-    subprocess.run(
+    _run_ffmpeg(
         [
             "ffmpeg", "-y",
             "-i", str(video_path),
@@ -383,8 +429,7 @@ def _mix_in_music(video_path: Path, music_path: Path, out_path: Path) -> Path:
             "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
             "-shortest",
             str(out_path),
-        ],
-        check=True, capture_output=True,
+        ]
     )
     return out_path
 
@@ -441,10 +486,9 @@ def assemble_video(
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     concat_target = out_path if not music_path else work_dir / "_no_music.mp4"
-    subprocess.run(
+    _run_ffmpeg(
         ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(concat_list),
-         "-c", "copy", str(concat_target)],
-        check=True, capture_output=True,
+         "-c", "copy", str(concat_target)]
     )
 
     if music_path:
