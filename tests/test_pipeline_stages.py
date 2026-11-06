@@ -69,3 +69,66 @@ def test_metadata_includes_topic_specific_hashtag():
     script = TemplateScriptGenerator().generate("hamilton-verstappen-2021", facts)
     meta = generate_metadata("hamilton-verstappen-2021", script)
     assert "#HamiltonVerstappen2021" in meta.hashtags
+
+
+def test_metadata_topic_hashtag_survives_whitespace_in_the_topic():
+    """
+    A topic with a space in it used to produce "#Max verstappen", which is
+    the tag "#Max" followed by a loose word once a platform parses it, so
+    the topic specific tag was lost and the remainder leaked into the
+    caption as plain text. Whitespace is a word boundary, same as a hyphen.
+    """
+    script = Script(hook="A hook.", lines=["one"], cta="Follow for more.")
+    meta = generate_metadata("max verstappen", script)
+    assert meta.hashtags[-1] == "#MaxVerstappen"
+
+
+def test_metadata_strips_topic_whitespace_the_fact_source_tolerates():
+    """
+    StaticF1FactSource looks its topics up through topic.strip().lower(),
+    so "  senna  " is a topic that resolves facts and runs end to end. The
+    tag built from it has to be clean too, not "#  senna  ".
+    """
+    source = StaticF1FactSource()
+    facts = source.get_facts("  senna  ")
+    script = TemplateScriptGenerator().generate("  senna  ", facts)
+    meta = generate_metadata("  senna  ", script)
+    assert meta.hashtags[-1] == "#Senna"
+
+
+def test_metadata_hashtags_are_always_single_whitespace_free_tags():
+    """
+    The caption joins hashtags with a space, so a tag containing
+    whitespace is indistinguishable from two tags. Every token in the
+    rendered caption's tag line must be one tag.
+    """
+    script = Script(hook="A hook.", lines=["one"], cta="Follow for more.")
+    for topic in ["senna", "max verstappen", "monaco gp 1996", "  senna  "]:
+        meta = generate_metadata(topic, script)
+        tag_line = meta.caption_with_hashtags().rsplit("\n\n", 1)[1]
+        assert tag_line.split(" ") == meta.hashtags
+        assert all(tag.startswith("#") and len(tag) > 1 for tag in meta.hashtags)
+
+
+def test_metadata_keeps_the_documented_live_topic_tag_unchanged():
+    """
+    The README documents live topics as "<driverId>-<season>" with ids
+    like max_verstappen. Underscore is legal inside a hashtag, so it is
+    not a boundary, and this pins the existing output shape against a
+    future broadening of what counts as a separator.
+    """
+    script = Script(hook="A hook.", lines=["one"], cta="Follow for more.")
+    meta = generate_metadata("max_verstappen-2024", script)
+    assert meta.hashtags[-1] == "#Max_verstappen2024"
+
+
+def test_metadata_omits_the_topic_tag_when_the_topic_has_no_tag_characters():
+    """
+    Defensive rather than demonstrated: both fact sources reject a topic
+    like "-" before metadata ever sees it. It is here so the function
+    never emits a bare "#" into a caption if a later caller skips them.
+    """
+    script = Script(hook="A hook.", lines=["one"], cta="Follow for more.")
+    meta = generate_metadata("-", script)
+    assert meta.hashtags == ["#F1", "#Formula1", "#F1Facts", "#Motorsport"]
+    assert all(len(tag) > 1 for tag in meta.hashtags)
