@@ -127,6 +127,25 @@ class LiveF1ApiFactSource(FactSource):
             raise ValueError(
                 f"Expected topic as '<driverId>-<season>', e.g. 'verstappen-2024', got '{topic}'"
             )
+        # A separator and a numeric season were the whole check, so a topic
+        # that is only a season, "-2024", satisfied both with nothing in
+        # front of the dash and went on to build
+        # ".../2024/drivers//driverStandings.json". An empty path segment is
+        # not a request for any driver: whether the server answers it with a
+        # 404 or collapses the double slash onto the season wide standings
+        # endpoint is its choice, not something this code gets to assume.
+        # The second case is the dangerous one, since that response parses
+        # cleanly and _parse_standings reads entry zero, so the clip would
+        # narrate whoever led the championship as though that driver had
+        # been asked for. Both cases are the same caller mistake and it is
+        # knowable here, before any request goes out.
+        if not driver_id.strip():
+            raise ValueError(
+                f"The topic '{topic}' names season {season} but no driverId in "
+                f"front of it, so there is no driver to ask the API about. "
+                f"Expected '<driverId>-<season>', e.g. 'verstappen-2024'. "
+                + self._DRIVER_ID_HINT
+            )
 
         url = f"{self._BASE_URL}/{season}/drivers/{driver_id}/driverStandings.json"
         try:

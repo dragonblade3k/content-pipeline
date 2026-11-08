@@ -72,6 +72,80 @@ def test_get_facts_rejects_malformed_topic():
         source.get_facts("just-a-name-no-year")
 
 
+# The topic parse is the only thing standing between a caller's string and
+# a URL with a driverId interpolated into the middle of it, so what it lets
+# through matters as much as what it rejects. These record the requests that
+# must never leave, and the one that must still leave unchanged.
+
+
+def _urls_requested(topic):
+    """
+    Call get_facts with urlopen recording instead of connecting, and return
+    the URLs it was asked for. An empty list means the topic was rejected
+    before any request went out, which for a malformed topic is the point.
+    """
+    from unittest import mock
+
+    urls = []
+
+    class _Recorder:
+        def read(self):
+            return b"{}"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def _record(url, timeout=None):
+        urls.append(url)
+        return _Recorder()
+
+    source = LiveF1ApiFactSource()
+    with mock.patch("urllib.request.urlopen", side_effect=_record):
+        try:
+            source.get_facts(topic)
+        except Exception:
+            pass
+    return urls
+
+
+def test_a_topic_that_is_only_a_season_never_reaches_the_api():
+    # Built ".../2024/drivers//driverStandings.json" before: an empty path
+    # segment where a driverId belongs, which the server is free to read as
+    # the season wide standings endpoint and answer with a response that
+    # parses cleanly into facts about whoever led the championship.
+    assert _urls_requested("-2024") == []
+
+
+def test_a_whitespace_only_driver_id_never_reaches_the_api():
+    assert _urls_requested(" -2024") == []
+
+
+def test_a_missing_driver_id_says_that_is_what_is_missing():
+    # urlopen is replaced here as well, not because this topic should reach
+    # it, but so that a regression of the guard fails on the assertion
+    # rather than on whatever the network happens to do.
+    from unittest import mock
+
+    source = LiveF1ApiFactSource()
+    with mock.patch("urllib.request.urlopen", side_effect=AssertionError("requested")):
+        with pytest.raises(ValueError) as caught:
+            source.get_facts("-2024")
+    text = str(caught.value)
+    assert "driverId" in text
+    assert "drivers.json" in text
+
+
+def test_a_well_formed_topic_still_asks_for_that_driver():
+    # The pin on the normal path: the underscore form the README warns
+    # about has to keep arriving at the API verbatim.
+    assert _urls_requested("max_verstappen-2024") == [
+        "https://api.jolpi.ca/ergast/f1/2024/drivers/max_verstappen/driverStandings.json"
+    ]
+
+
 def test_split_script_response_parses_labeled_sections():
     raw = "HOOK: A great hook.\nBODY: Fact one.\nFact two.\nCTA: Follow for more."
     script = _split_script_response(raw)
