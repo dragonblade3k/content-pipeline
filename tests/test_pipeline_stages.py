@@ -3,6 +3,7 @@ Unit tests for the parts of the pipeline that don't need a subprocess
 call (espeak, ffmpeg). Run with: python3 -m pytest tests/ -v
 """
 
+import json
 import sys
 from pathlib import Path
 
@@ -34,6 +35,78 @@ def test_static_fact_source_raises_on_unknown_topic():
     source = StaticF1FactSource()
     with pytest.raises(KeyError):
         source.get_facts("nonexistent-topic")
+
+
+def _write_facts_file(tmp_path, mapping):
+    path = tmp_path / "facts.json"
+    path.write_text(json.dumps(mapping), encoding="utf-8")
+    return path
+
+
+def test_static_fact_source_resolves_a_topic_exactly_as_it_lists_it(tmp_path):
+    """
+    Every topic topics() advertises has to be one get_facts() answers.
+
+    Lookup normalises its argument with strip().lower(), loading used the
+    file's key verbatim, so a file keyed "Senna" listed "Senna" and then
+    refused get_facts("Senna") with a KeyError that named "Senna" among the
+    available topics. The CLI's --list-topics prints exactly these strings,
+    so the advertised spelling has to be a working one.
+    """
+    path = _write_facts_file(
+        tmp_path,
+        {
+            "Senna": [{"text": "A fact.", "year": 1991, "category": "legacy"}],
+            "monaco-gp ": [{"text": "Another fact.", "category": "track"}],
+        },
+    )
+    source = StaticF1FactSource(data_path=path)
+
+    assert source.topics() == ["monaco-gp", "senna"]
+    for topic in source.topics():
+        assert source.get_facts(topic), f"topics() listed {topic!r} but get_facts refused it"
+
+
+def test_static_fact_source_still_tolerates_a_messy_lookup_argument(tmp_path):
+    """
+    Normalising the file's keys must not cost the lookup leniency that was
+    there first: "  SENNA  " resolved before and has to keep resolving.
+    """
+    path = _write_facts_file(
+        tmp_path, {"senna": [{"text": "A fact.", "year": 1991, "category": "legacy"}]}
+    )
+    source = StaticF1FactSource(data_path=path)
+    assert source.get_facts("  SENNA  ")[0].text == "A fact."
+
+
+def test_static_fact_source_rejects_two_keys_that_name_one_topic(tmp_path):
+    """
+    Normalising on load makes "Senna" and "senna" the same key, and dict
+    building would resolve that by keeping whichever came last, discarding
+    a set of facts the file plainly contains. Say so rather than drop it.
+    """
+    path = _write_facts_file(
+        tmp_path,
+        {
+            "Senna": [{"text": "Upper key fact."}],
+            "senna": [{"text": "Lower key fact."}],
+        },
+    )
+    with pytest.raises(ValueError) as excinfo:
+        StaticF1FactSource(data_path=path)
+    assert "senna" in str(excinfo.value)
+
+
+def test_shipped_facts_file_needs_no_normalising(tmp_path):
+    """
+    The shipped data file is already lowercase and untrimmed, so this fix
+    is a guard on custom data_path files rather than a change to the
+    default source. Pin that, so a later edit to f1_facts.json that
+    introduces a key needing normalisation shows up here.
+    """
+    source = StaticF1FactSource()
+    assert source.topics() == [t.strip().lower() for t in source.topics()]
+    assert "senna" in source.topics()
 
 
 def test_template_script_generator_builds_full_script():

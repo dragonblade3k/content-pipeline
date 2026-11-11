@@ -47,19 +47,50 @@ class StaticF1FactSource(FactSource):
 
     _DATA_PATH = Path(__file__).parent / "data" / "f1_facts.json"
 
+    @staticmethod
+    def _topic_key(topic: str) -> str:
+        """
+        The one spelling of what makes two topics the same topic.
+
+        Lookup has always been case and whitespace insensitive, so that a
+        topic typed at the CLI resolves without the caller matching the
+        data file character for character. Loading used the key verbatim,
+        which is the same rule written twice and only one of them applied.
+        A file keyed "Senna" therefore listed "Senna" out of topics(), and
+        get_facts("Senna") normalised the argument to "senna", missed, and
+        raised a KeyError naming "Senna" among the available topics: the
+        source refusing a topic in the same breath as advertising it. Both
+        sides go through here now so the two cannot drift again.
+        """
+        return topic.strip().lower()
+
     def __init__(self, data_path: Optional[Path] = None):
         path = data_path or self._DATA_PATH
         with open(path, "r", encoding="utf-8") as f:
             raw = json.load(f)
-        self._facts_by_topic = {
-            topic: [Fact(**fact) for fact in facts] for topic, facts in raw.items()
-        }
+
+        self._facts_by_topic = {}
+        for topic, facts in raw.items():
+            key = self._topic_key(topic)
+            # Normalising on the way in makes distinct spellings of one
+            # topic collide, and dict building resolves a collision by
+            # keeping whichever came last in the file. That silently drops
+            # a set of facts the file plainly contains, which is worse than
+            # the mismatch being fixed here, so it is named instead.
+            if key in self._facts_by_topic:
+                raise ValueError(
+                    f"{path} keys the same topic twice: '{topic}' and an "
+                    f"earlier key both name '{key}' once case and surrounding "
+                    f"whitespace stop counting, so one set of facts would be "
+                    f"discarded. Merge them under a single key."
+                )
+            self._facts_by_topic[key] = [Fact(**fact) for fact in facts]
 
     def topics(self) -> List[str]:
         return sorted(self._facts_by_topic.keys())
 
     def get_facts(self, topic: str, limit: int = 5) -> List[Fact]:
-        key = topic.strip().lower()
+        key = self._topic_key(topic)
         if key not in self._facts_by_topic:
             raise KeyError(
                 f"No facts for '{topic}'. Available topics: {', '.join(self.topics())}"
