@@ -109,6 +109,110 @@ def test_shipped_facts_file_needs_no_normalising(tmp_path):
     assert "senna" in source.topics()
 
 
+def test_static_fact_source_names_the_file_when_it_is_not_an_object(tmp_path):
+    """
+    data_path is a supported argument, so the file is an external boundary
+    like the live source's API response. A top level array used to surface
+    as "AttributeError: 'list' object has no attribute 'items'", naming
+    neither the file nor what it should have held.
+    """
+    path = tmp_path / "facts.json"
+    path.write_text(json.dumps([{"senna": []}]), encoding="utf-8")
+
+    with pytest.raises(ValueError) as excinfo:
+        StaticF1FactSource(data_path=path)
+    assert str(path) in str(excinfo.value)
+
+
+def test_static_fact_source_rejects_a_topic_with_no_facts(tmp_path):
+    """
+    An empty array loaded fine, put the topic in topics(), returned nothing
+    from get_facts(), and left script_gen to raise "No facts to build a
+    script from for 'senna'" a stage later, blaming the topic for what is
+    missing from the file. The source must not advertise a topic it cannot
+    answer.
+    """
+    path = _write_facts_file(
+        tmp_path, {"senna": [], "schumacher": [{"text": "A fact."}]}
+    )
+
+    with pytest.raises(ValueError) as excinfo:
+        StaticF1FactSource(data_path=path)
+    message = str(excinfo.value)
+    assert str(path) in message
+    assert "senna" in message
+
+
+def test_static_fact_source_names_the_topic_and_entry_of_a_bad_fact(tmp_path):
+    """
+    A typo'd key surfaced as "Fact.__init__() got an unexpected keyword
+    argument 'txt'", naming neither the file, the topic, nor which entry in
+    the array to go and look at. All three are knowable at load.
+    """
+    path = _write_facts_file(
+        tmp_path,
+        {
+            "senna": [
+                {"text": "A good fact.", "year": 1991},
+                {"txt": "A fact with the wrong key.", "year": 1994},
+            ]
+        },
+    )
+
+    with pytest.raises(ValueError) as excinfo:
+        StaticF1FactSource(data_path=path)
+    message = str(excinfo.value)
+    assert str(path) in message
+    assert "senna" in message
+    assert "2" in message, "the message should say which entry is wrong"
+    assert "txt" in message, "the message should show the key actually written"
+
+
+def test_static_fact_source_rejects_a_misspelled_optional_field(tmp_path):
+    """
+    'catagory' is the sneaky one: the entry has its required text, so it
+    looks complete, and the misspelled field would otherwise raise a
+    TypeError naming only the dataclass. The message quotes Fact's own
+    field list, so adding a field to the dataclass needs no edit here.
+    """
+    path = _write_facts_file(
+        tmp_path, {"senna": [{"text": "A fact.", "catagory": "record"}]}
+    )
+
+    with pytest.raises(ValueError) as excinfo:
+        StaticF1FactSource(data_path=path)
+    message = str(excinfo.value)
+    assert "catagory" in message
+    assert "category" in message, "the message should list the real fields"
+
+
+def test_static_fact_source_still_accepts_a_fact_that_is_only_text(tmp_path):
+    """
+    Validating the file must not make the optional fields mandatory. The
+    dataclass stays the one definition of what they default to.
+    """
+    path = _write_facts_file(tmp_path, {"senna": [{"text": "A fact."}]})
+
+    fact = StaticF1FactSource(data_path=path).get_facts("senna")[0]
+    assert fact == Fact(text="A fact.")
+    assert fact.year is None
+    assert fact.category == "general"
+
+
+def test_shipped_facts_file_passes_its_own_shape_checks():
+    """
+    The shipped file is the shape the checks describe, so this guards
+    custom data_path files rather than changing the default source. An edit
+    to f1_facts.json that breaks the shape fails here rather than midway
+    through a clip.
+    """
+    source = StaticF1FactSource()
+    for topic in source.topics():
+        facts = source.get_facts(topic, limit=99)
+        assert facts, f"{topic} is advertised with no facts"
+        assert all(isinstance(f.text, str) and f.text.strip() for f in facts)
+
+
 def test_template_script_generator_builds_full_script():
     source = StaticF1FactSource()
     facts = source.get_facts("schumacher")

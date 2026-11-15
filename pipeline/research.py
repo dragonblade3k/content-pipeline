@@ -17,7 +17,7 @@ concrete class.
 """
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import List, Optional
 import json
@@ -64,10 +64,102 @@ class StaticF1FactSource(FactSource):
         """
         return topic.strip().lower()
 
+    _FACT_FIELDS = frozenset(f.name for f in fields(Fact))
+
+    _FILE_SHAPE_HINT = (
+        "The file maps each topic name to a non empty array of fact objects, "
+        "each with a required 'text' and an optional 'year' and 'category'. "
+        "pipeline/data/f1_facts.json is the shape."
+    )
+
+    @classmethod
+    def _fact(cls, entry, where: str) -> Fact:
+        """
+        Build one Fact out of one entry in the data file, or say which entry
+        is wrong and how.
+
+        data_path is a supported constructor argument, so the mapping handed
+        to Fact(**) is as external as any API body, and the live source
+        already refuses to read one of those blind. This one was still read
+        blind: a typo'd key surfaced as "Fact.__init__() got an unexpected
+        keyword argument 'txt'" and a fact with no text as a TypeError about
+        a missing positional argument, each naming the dataclass rather than
+        the file, the topic, or which entry in the array to go and fix.
+
+        Fact's own field list is the authority on what an entry may hold, so
+        adding a field to the dataclass needs no second edit here.
+        """
+        if not isinstance(entry, dict):
+            raise ValueError(
+                f"{where} is a {type(entry).__name__} where a fact object is "
+                f"expected. {cls._FILE_SHAPE_HINT}"
+            )
+        if "text" not in entry:
+            present = ", ".join(sorted(entry)) or "no fields at all"
+            raise ValueError(
+                f"{where} has no 'text' field, it has {present}. 'text' is "
+                f"the sentence the clip narrates, so there is nothing for "
+                f"this fact to say without it."
+            )
+        unknown = sorted(set(entry) - cls._FACT_FIELDS)
+        if unknown:
+            raise ValueError(
+                f"{where} has {', '.join(repr(u) for u in unknown)}, which a "
+                f"fact has no place for. A fact's fields are "
+                f"{', '.join(sorted(cls._FACT_FIELDS))}."
+            )
+        if not isinstance(entry["text"], str):
+            raise ValueError(
+                f"{where} has a 'text' of type {type(entry['text']).__name__} "
+                f"where a string is expected. That sentence is handed to the "
+                f"narrator and drawn on the caption card, which both read it "
+                f"as text."
+            )
+        # Built by keyword so the dataclass stays the one definition of which
+        # fields are optional and what they default to.
+        return Fact(**entry)
+
+    @classmethod
+    def _topic_facts(cls, path, topic: str, value) -> List[Fact]:
+        """
+        Validate and build one topic's facts.
+
+        An empty array is refused rather than loaded. Loading it put the
+        topic in topics() and returned nothing for it from get_facts(), and
+        the complaint surfaced a stage later in script_gen as "No facts to
+        build a script from for '<topic>'", blaming the topic for what is
+        missing from this file. A source advertising a topic it cannot
+        answer is the contradiction _topic_key was written to close.
+        """
+        where = f"{path}: topic '{topic}'"
+        if not isinstance(value, list):
+            raise ValueError(
+                f"{where} has a {type(value).__name__} where an array of "
+                f"facts is expected. {cls._FILE_SHAPE_HINT}"
+            )
+        if not value:
+            raise ValueError(
+                f"{where} has an empty array of facts, so the source would "
+                f"list the topic and then have nothing to say about it. Give "
+                f"it at least one fact, or take the key out."
+            )
+        return [
+            cls._fact(entry, f"{where}, fact {i + 1}")
+            for i, entry in enumerate(value)
+        ]
+
     def __init__(self, data_path: Optional[Path] = None):
         path = data_path or self._DATA_PATH
         with open(path, "r", encoding="utf-8") as f:
             raw = json.load(f)
+
+        if not isinstance(raw, dict):
+            raise ValueError(
+                f"{path} holds a {type(raw).__name__} at the top level where "
+                f"an object keyed by topic name is expected. Read blind this "
+                f"was an AttributeError about .items() naming neither the "
+                f"file nor what it should have held. {self._FILE_SHAPE_HINT}"
+            )
 
         self._facts_by_topic = {}
         for topic, facts in raw.items():
@@ -84,7 +176,7 @@ class StaticF1FactSource(FactSource):
                     f"whitespace stop counting, so one set of facts would be "
                     f"discarded. Merge them under a single key."
                 )
-            self._facts_by_topic[key] = [Fact(**fact) for fact in facts]
+            self._facts_by_topic[key] = self._topic_facts(path, topic, facts)
 
     def topics(self) -> List[str]:
         return sorted(self._facts_by_topic.keys())
