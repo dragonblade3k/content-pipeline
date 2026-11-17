@@ -168,14 +168,28 @@ class SolidBackground(BackgroundRenderer):
 class VoxelDropBackground(BackgroundRenderer):
     """
     An original, procedurally animated block field: colored squares
-    drop in from above, settle into a shifting skyline unique to each
-    line (seeded by line index, so it's reproducible, not random every
-    run), and idle with a small sine wave bounce once settled. That's
-    the "something moving behind the text" energy the solid card
-    doesn't have, generated from scratch rather than sourced from
-    anywhere, so there's no footage, texture, or trademark to reason
-    about. A dark overlay is blended on top so the caption text stays
-    readable over the motion.
+    drop in from above, settle into a skyline, and idle with a small
+    sine wave bounce once settled. That's the "something moving behind
+    the text" energy the solid card doesn't have, generated from
+    scratch rather than sourced from anywhere, so there's no footage,
+    texture, or trademark to reason about. A dark overlay is blended on
+    top so the caption text stays readable over the motion.
+
+    One skyline per clip, not per line. The column heights and colors
+    are drawn once in __init__ from `seed`, Pipeline.run seeds that from
+    the topic, and assemble_video hands this single instance to every
+    line while _render_line_segment restarts elapsed_seconds at zero for
+    each. So a clip's layout is its own and reproducible on rerun, and
+    the same blocks replay the same drop at the top of every caption
+    card.
+
+    This docstring used to claim a skyline "unique to each line (seeded
+    by line index)", which the README and pipeline.py both contradict
+    and nothing ever implemented: frame() receives a frame index within
+    the current line and the elapsed seconds, so no line identity
+    reaches this class at all. Varying per line would mean widening the
+    BackgroundRenderer contract, which is a deliberate change to make
+    rather than something to read into this class as written.
     """
 
     _COLS = 9

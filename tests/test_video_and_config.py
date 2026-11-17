@@ -136,6 +136,48 @@ def _stub_line(tmp_path):
     return VoiceLine(text="Senna took pole", wav_path=tmp_path / "line_00.wav", duration_seconds=1.0)
 
 
+def test_one_skyline_is_shared_by_every_line_in_a_clip(monkeypatch, tmp_path):
+    """The block layout is seeded once per clip, not once per line.
+
+    The class docstring used to claim a skyline "unique to each line
+    (seeded by line index)" while assemble_video has only ever built one
+    renderer and handed that same instance to every segment, and nothing
+    passes a line index into frame() at all. Nothing asserted the real
+    scope, so the wrong claim sat there against a README and a
+    pipeline.py comment that both describe per topic seeding. Pinning it
+    here means widening it to per line variation has to be a deliberate
+    change to the BackgroundRenderer contract rather than something that
+    drifts in unnoticed.
+    """
+    seen = []
+
+    def record_segment(vl, label, background, work_dir, index):
+        seen.append(background)
+        return tmp_path / f"segment_{index}.mp4"
+
+    monkeypatch.setattr(video, "_render_line_segment", record_segment)
+    monkeypatch.setattr(
+        video.subprocess, "run",
+        lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0, b"", b""),
+    )
+
+    background = VoxelDropBackground(seed=99)
+    video.assemble_video(
+        [_stub_line(tmp_path) for _ in range(3)],
+        label="senna",
+        work_dir=tmp_path / "frames",
+        out_path=tmp_path / "out.mp4",
+        background=background,
+    )
+
+    assert len(seen) == 3
+    assert all(bg is background for bg in seen)
+    # Same instance, and _render_line_segment restarts elapsed at zero for
+    # every line, so the opening frame of the first and last caption card
+    # are the same image rather than two different skylines.
+    assert seen[0].frame(0, 0.0).tobytes() == seen[-1].frame(0, 0.0).tobytes()
+
+
 def test_assemble_video_rejects_missing_music_before_rendering(monkeypatch, tmp_path):
     """The music path used to be checked only at mix time, i.e. after every
     frame had been drawn, encoded and concatenated. A bad path must now be
