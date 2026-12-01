@@ -99,6 +99,39 @@ class AnthropicScriptGenerator(ScriptGenerator):
         return _split_script_response(response.content[0].text)
 
 
+def _body_lines(raw_lines) -> List[str]:
+    """
+    The one rule both script parsers apply to a body line, so neither can
+    drift away from the other again.
+
+    A line is stripped of its bullet characters first and tested for
+    emptiness afterwards. Testing before the strip lets a line holding
+    nothing but the characters that are about to be removed pass as
+    content and come back as an empty string: a "---" left over from a
+    model imitating this parser's first cut, where the three sections
+    were separated by a rule, or a bullet with no sentence behind it.
+
+    Both shapes reach the pipeline, and a body line costs more than the
+    hook or the cta does when it has nothing to say, because video.py
+    renders every body line as its own segment. One with nothing to
+    narrate is an espeak call spent on silence and a segment of the
+    finished clip captioned with a rule.
+
+    The labeled text path has applied this since the bullet-only line was
+    fixed. The JSON path did not: it tested `line.strip()`, which keeps
+    "---" and keeps a bullet attached to the sentence behind it, so the
+    same body arriving as decoded JSON rather than as labeled text
+    produced a different script. A body of nothing but rules got further
+    still, since a list of rules is not an empty list and cleared the
+    "Incomplete script" guard with junk the labeled path rejects.
+    """
+    return [
+        stripped
+        for stripped in (line.strip("-• ").strip() for line in raw_lines)
+        if stripped
+    ]
+
+
 def _split_script_response(text: str) -> Script:
     r"""
     Looks for HOOK: / BODY: / CTA: labels anywhere in the text rather
@@ -127,17 +160,9 @@ def _split_script_response(text: str) -> Script:
     it reaches the voice stage as a line with nothing to narrate, and
     the hook additionally becomes the clip's title and caption.
 
-    A body line is tested for emptiness after its bullet is stripped
-    rather than before. The blank test used to read the raw line, so a
-    line holding nothing but the characters that are about to be
-    stripped away passed it and then became an empty string in the
-    body: a "---" left over from the first cut's separator format, or a
-    bullet with no sentence after it. That is the same line with
-    nothing to narrate the hook and cta are checked for, and it carries
-    further than they do, since every body line is also rendered as its
-    own video segment, so an empty one is a silent segment captioned
-    with nothing. The JSON path drops its blank body lines, so this is
-    the two parsers agreeing rather than a new rule.
+    Body lines go through _body_lines, which both parsers share so that
+    the same body produces the same script whichever transport it
+    arrived on. See its docstring for what that rule drops and why.
     """
     import re
 
@@ -153,11 +178,7 @@ def _split_script_response(text: str) -> Script:
     body = _section("BODY", ["CTA"])
     cta = _section("CTA", [])
 
-    lines = [
-        stripped
-        for stripped in (line.strip("-• ").strip() for line in body.splitlines())
-        if stripped
-    ]
+    lines = _body_lines(body.splitlines())
     if not lines:
         raise ValueError(f"BODY section parsed empty, raw response:\n{text}")
     for name, value in (("HOOK", hook), ("CTA", cta)):
@@ -360,6 +381,10 @@ def _script_from_ollama_response(raw_response: str) -> Script:
     encoded into its own video segment. No error anywhere, just an
     unusable clip after minutes of rendering. A loud failure here costs
     one re-run instead.
+
+    Once the shape holds, the lines themselves go through _body_lines,
+    the same rule the labeled text path applies, so a rule or a bare
+    bullet in the array is dropped here too rather than narrated.
     """
     import json
 
@@ -387,7 +412,7 @@ def _script_from_ollama_response(raw_response: str) -> Script:
 
     hook = _ollama_text_field(parsed, "hook")
     cta = _ollama_text_field(parsed, "cta")
-    lines = [line.strip() for line in body if line.strip()]
+    lines = _body_lines(body)
     if not hook or not lines or not cta:
         raise ValueError(f"Incomplete script from Ollama: {parsed}")
     return Script(hook=hook, lines=lines, cta=cta)
