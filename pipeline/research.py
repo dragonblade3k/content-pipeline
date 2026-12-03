@@ -68,8 +68,8 @@ class StaticF1FactSource(FactSource):
 
     _FILE_SHAPE_HINT = (
         "The file maps each topic name to a non empty array of fact objects, "
-        "each with a required 'text' and an optional 'year' and 'category'. "
-        "pipeline/data/f1_facts.json is the shape."
+        "each with a required non empty 'text' and an optional 'year' and "
+        "'category'. pipeline/data/f1_facts.json is the shape."
     )
 
     @classmethod
@@ -85,6 +85,19 @@ class StaticF1FactSource(FactSource):
         keyword argument 'txt'" and a fact with no text as a TypeError about
         a missing positional argument, each naming the dataclass rather than
         the file, the topic, or which entry in the array to go and fix.
+
+        A 'text' that is present but holds no words is the third case and
+        the quiet one, since the entry looks complete. It is refused for the
+        same reason a missing one is: there is nothing for the fact to say.
+        Blank text is not a shorter fact, it is a fact that reaches the
+        voice stage as a line with nothing to narrate and the video stage as
+        a caption card with nothing drawn on it, and both of those encode
+        without complaint.
+
+        Only emptiness is judged, not spacing: a text with content keeps
+        whatever surrounding whitespace the file gave it, because trimming
+        it here would make this function an editor of the data rather than a
+        check on it.
 
         Fact's own field list is the authority on what an entry may hold, so
         adding a field to the dataclass needs no second edit here.
@@ -114,6 +127,15 @@ class StaticF1FactSource(FactSource):
                 f"where a string is expected. That sentence is handed to the "
                 f"narrator and drawn on the caption card, which both read it "
                 f"as text."
+            )
+        if not entry["text"].strip():
+            raise ValueError(
+                f"{where} has a 'text' of {entry['text']!r}, which holds no "
+                f"words. The narrator would be handed a line with nothing to "
+                f"say and the caption card would be drawn with nothing on it, "
+                f"so the clip gets a segment that is blank and silent rather "
+                f"than one fact shorter. Write the sentence, or take the "
+                f"entry out."
             )
         # Built by keyword so the dataclass stays the one definition of which
         # fields are optional and what they default to.
