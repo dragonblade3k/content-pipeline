@@ -711,3 +711,58 @@ def test_assemble_video_reports_a_failing_concat_instead_of_an_argv_dump(monkeyp
             work_dir=tmp_path / "frames",
             out_path=tmp_path / "out.mp4",
         )
+
+
+def _animated_frame_count(monkeypatch, tmp_path, duration_seconds, fps=12):
+    """Render one animated segment with ffmpeg stubbed out and report how
+    many frames the picture ended up being."""
+    monkeypatch.setattr(video, "_run_ffmpeg", lambda cmd: None)
+    monkeypatch.setattr(video, "_draw_caption", lambda img, text, label: img)
+
+    class _Background(video.BackgroundRenderer):
+        def frame_rate(self):
+            return fps
+
+        def frame(self, frame_index, elapsed_seconds):
+            return Image.new("RGB", (8, 8), (0, 0, 0))
+
+    from pipeline.tts import VoiceLine
+
+    line = VoiceLine(
+        text="Senna took pole",
+        wav_path=tmp_path / "line_00.wav",
+        duration_seconds=duration_seconds,
+    )
+    video._render_line_segment(line, "senna", _Background(), tmp_path / "work", 0)
+    return len(list((tmp_path / "work" / "anim_00").glob("f_*.png")))
+
+
+def test_animated_segment_is_never_shorter_than_its_narration(monkeypatch, tmp_path):
+    """The frame sequence is a stream with a real end, so under -shortest the
+    picture running out first truncates the spoken line with it. Rounding to
+    nearest did exactly that: a 2.54s line at 12fps became 30 frames, 2.5s of
+    picture, and the encoded segment carried 2.507s of the 2.54s of audio.
+    The picture has to cover the line, which means rounding up."""
+    fps = 12
+    duration = 2.54
+    frames = _animated_frame_count(monkeypatch, tmp_path, duration, fps=fps)
+    assert frames == 31
+    assert frames / fps >= duration
+
+
+@pytest.mark.parametrize("duration", [0.01, 0.5, 1.0, 1.04, 2.54, 3.999, 7.3])
+def test_animated_frame_count_covers_every_line_length(monkeypatch, tmp_path, duration):
+    """One worked example proves the rounding direction; this pins the
+    property itself across the line lengths espeak actually produces,
+    including the exact multiples of a frame that must not gain a frame
+    they don't need."""
+    fps = 12
+    frames = _animated_frame_count(monkeypatch, tmp_path, duration, fps=fps)
+    assert frames / fps >= duration
+    assert (frames - 1) / fps < duration
+
+
+def test_animated_segment_renders_at_least_one_frame(monkeypatch, tmp_path):
+    """A line whose wav is empty or near enough still has to produce a
+    picture, otherwise ffmpeg is handed an image sequence with no images."""
+    assert _animated_frame_count(monkeypatch, tmp_path, 0.0, fps=12) == 1

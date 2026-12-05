@@ -382,7 +382,17 @@ def _render_line_segment(vl: VoiceLine, label: str, background: BackgroundRender
 
     frame_dir = work_dir / f"anim_{index:02d}"
     frame_dir.mkdir(parents=True, exist_ok=True)
-    n_frames = max(1, round(vl.duration_seconds * fps))
+    # Round up, never to nearest. The frame sequence is a real stream with a
+    # real end, unlike the static path's "-loop 1" single frame, so with
+    # -shortest the output stops at whichever of picture and narration runs
+    # out first. Rounding to nearest let the picture be the shorter one by up
+    # to half a frame, and the end of the spoken line was cut off with it: a
+    # 2.54s line at 12fps rounded to 30 frames, 2.5s of picture, and the
+    # encoded segment carried 2.507s of the 2.54s of audio. Ceiling makes the
+    # picture at least as long as the line every time, which puts narration
+    # back in charge of the cut and leaves -shortest trimming the spare
+    # fraction of a frame off the end of the picture instead.
+    n_frames = max(1, math.ceil(vl.duration_seconds * fps))
     for f in range(n_frames):
         elapsed = f / fps
         img = _draw_caption(background.frame(f, elapsed), vl.text, label)
