@@ -22,6 +22,7 @@ from pipeline.script_gen import (
     _split_script_response,
     _script_prompt,
     _script_from_ollama_response,
+    _body_lines,
     _ollama_script_prompt,
 )
 from pipeline.research import Fact
@@ -278,6 +279,64 @@ def test_both_parsers_agree_about_a_blank_body_line():
         json.dumps({"hook": "H", "body": ["one", "   ", "two"], "cta": "C"})
     )
     assert labeled.lines == decoded.lines == ["one", "two"]
+
+
+def test_both_parsers_agree_about_a_body_line_that_is_only_a_rule():
+    """
+    The agreement above was asserted on a body the two parsers were never
+    actually fed the same way: the labeled side got the bullet-only line,
+    the decoded side got only whitespace. Fed the same body, they
+    disagreed. A "---" left over from a model imitating the first cut's
+    separator format survived the JSON path as narrated text and was
+    dropped by the labeled one, and a bullet stayed attached to the
+    sentence behind it on the JSON side only.
+
+    Both now go through _body_lines, so the transport the body arrived on
+    cannot change the script.
+    """
+    body = ["Fact one.", "---", "Fact two."]
+    decoded = _script_from_ollama_response(
+        json.dumps({"hook": "H", "body": body, "cta": "C"})
+    )
+    labeled = _split_script_response(
+        "HOOK: H\nBODY: " + "\n".join(body) + "\nCTA: C"
+    )
+    assert decoded.lines == labeled.lines == ["Fact one.", "Fact two."]
+
+    bulleted = ["- Fact one.", "\u2022 Fact two."]
+    decoded = _script_from_ollama_response(
+        json.dumps({"hook": "H", "body": bulleted, "cta": "C"})
+    )
+    labeled = _split_script_response(
+        "HOOK: H\nBODY: " + "\n".join(bulleted) + "\nCTA: C"
+    )
+    assert decoded.lines == labeled.lines == ["Fact one.", "Fact two."]
+
+
+def test_script_from_ollama_response_rejects_a_body_of_nothing_but_rules():
+    """
+    The worst of the three disagreements, because it got past the guard
+    rather than through it. A list of rules is not an empty list, so
+    `not lines` was False and a script whose entire body had nothing to
+    say reached the voice and video stages: one espeak call and one
+    captioned segment per rule, minutes of rendering for an unusable
+    clip. The labeled path already refused this body as empty.
+    """
+    with pytest.raises(ValueError) as excinfo:
+        _script_from_ollama_response(
+            json.dumps({"hook": "H", "body": ["---", "-", "   "], "cta": "C"})
+        )
+    assert "Incomplete script" in str(excinfo.value)
+
+
+def test_a_body_line_keeps_its_internal_punctuation():
+    """
+    _body_lines strips the ends of a line only. A dash inside a sentence
+    is ordinary F1 prose, so stripping it would be a worse bug than the
+    one being fixed.
+    """
+    assert _body_lines(["Senna - Prost, 1989-1990."]) == ["Senna - Prost, 1989-1990."]
+    assert _body_lines(["- Verstappen won in 2021 --"]) == ["Verstappen won in 2021"]
 
 
 def test_script_prompt_includes_every_fact():
