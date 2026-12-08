@@ -30,6 +30,36 @@ class PipelineResult:
     video_path: Path
 
 
+def canonical_topic(topic: str) -> str:
+    """
+    The one spelling of a topic that this file names its own output from.
+
+    Surrounding whitespace and letter case do not make two topics into
+    different topics, but everything run() derives from the topic itself
+    used the caller's raw string: the mp4 it writes, the work directory it
+    builds under, the label drawn on every caption card, and the per topic
+    background seed. So "senna", "Senna" and " senna " built three files
+    out of one topic, in three places, with three different block
+    skylines, from facts, a script and a caption that were identical in
+    all three. One of those three is also a file name with a space on
+    either side of it.
+
+    The seed is the part that was not merely untidy. The comment on the
+    reseed in run() states that the seed has to come out the same on
+    every run for the same topic, which is the whole reason it is a crc32
+    of the topic rather than hash(). Keyed on the raw string it did not,
+    for any topic typed a second time with different capitalisation.
+
+    This is the same rule StaticF1FactSource._topic_key applies, and it is
+    spelled separately here on purpose. That one answers what makes two
+    topics the same lookup, which belongs to each fact source: the live
+    source normalises nothing at all, and a source keyed on a case
+    sensitive id would be within its rights. This one answers what makes
+    two topics the same clip, which belongs here. They agree today.
+    """
+    return topic.strip().lower()
+
+
 class Pipeline:
     def __init__(
         self,
@@ -77,6 +107,13 @@ class Pipeline:
         facts = self.fact_source.get_facts(topic)
         script = self.script_generator.generate(topic, facts)
         metadata = generate_metadata(topic, script)
+
+        # The three stages above are handed the caller's own string,
+        # because what makes two topics the same lookup or the same
+        # prompt is each stage's rule and not this one's. Everything
+        # below is this pipeline naming, placing, seeding and reporting
+        # its own output, so it settles on one spelling first.
+        topic = canonical_topic(topic)
 
         work_dir = self.output_dir / "_work" / topic
         voice_lines = self.voice_synth.synthesize_lines(script.all_lines(), work_dir / "audio")
