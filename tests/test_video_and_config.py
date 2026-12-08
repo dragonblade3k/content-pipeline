@@ -550,6 +550,112 @@ def test_draw_caption_leaves_a_short_caption_where_it_always_was():
     assert expected_top <= min(rows) < expected_top + 84
 
 
+# A topic long enough that its drawn label overflows the text column.
+# It is chosen so the label fits the column as typed and only overflows
+# once uppercased, which is the measurement _fit_label has to make.
+_LONG_TOPIC = "hamilton-schumacher-record-chase-2020"
+
+
+def _label_text_columns(img):
+    """
+    x positions of label coloured pixels, read from the band between the
+    frame top and the accent rule so the rule's own pixels stay out.
+    """
+    px = img.load()
+    cols = []
+    for x in range(video.WIDTH):
+        for y in range(120, 198):
+            if px[x, y] == video.ACCENT_COLOR:
+                cols.append(x)
+                break
+    return cols
+
+
+def test_fit_label_keeps_an_ordinary_topic_at_the_full_label_size():
+    img = Image.new("RGB", (video.WIDTH, video.HEIGHT), video.BG_COLOR)
+    draw = video.ImageDraw.Draw(img)
+
+    font = video._fit_label(draw, "HAMILTON VERSTAPPEN 2021", video.WIDTH - 160)
+
+    assert font.size == video._LABEL_FONT_SIZE
+
+
+def test_fit_label_shrinks_a_topic_too_wide_for_the_column():
+    img = Image.new("RGB", (video.WIDTH, video.HEIGHT), video.BG_COLOR)
+    draw = video.ImageDraw.Draw(img)
+    max_width = video.WIDTH - 160
+    label = _LONG_TOPIC.replace("-", " ").upper()
+
+    full_size = video._load_font(video._LABEL_FONT_SIZE, bold=True)
+    assert draw.textlength(label, font=full_size) > max_width, (
+        "fixture no longer overflows the column"
+    )
+
+    font = video._fit_label(draw, label, max_width)
+
+    assert font.size < video._LABEL_FONT_SIZE
+    assert draw.textlength(label, font=font) <= max_width
+
+
+def test_fit_label_measures_the_label_as_it_will_be_drawn():
+    img = Image.new("RGB", (video.WIDTH, video.HEIGHT), video.BG_COLOR)
+    draw = video.ImageDraw.Draw(img)
+    max_width = video.WIDTH - 160
+    as_typed = _LONG_TOPIC.replace("-", " ")
+
+    full_size = video._load_font(video._LABEL_FONT_SIZE, bold=True)
+    assert draw.textlength(as_typed, font=full_size) <= max_width, (
+        "fixture no longer distinguishes the typed label from the drawn one"
+    )
+
+    img = video._draw_caption(SolidBackground().frame(0, 0.0), "Body.", _LONG_TOPIC)
+
+    cols = _label_text_columns(img)
+    assert cols, "no label was drawn at all"
+    assert max(cols) <= video.WIDTH - 80, "label runs past the right margin"
+
+
+def test_fit_label_never_shrinks_below_the_readable_floor():
+    img = Image.new("RGB", (video.WIDTH, video.HEIGHT), video.BG_COLOR)
+    draw = video.ImageDraw.Draw(img)
+
+    font = video._fit_label(draw, "LONG TOPIC " * 40, video.WIDTH - 160)
+
+    assert font.size >= video._MIN_LABEL_FONT_SIZE
+
+
+def test_draw_caption_keeps_a_long_label_inside_the_frame():
+    img = video._draw_caption(
+        SolidBackground().frame(0, 0.0),
+        "Senna took pole at Monaco in 1988.",
+        _LONG_TOPIC,
+    )
+
+    cols = _label_text_columns(img)
+    assert cols, "no label was drawn at all"
+    assert min(cols) >= 80, "label starts left of the margin"
+    assert max(cols) < video.WIDTH, "label runs off the right edge of the frame"
+    assert max(cols) <= video.WIDTH - 80, "label runs past the right margin"
+
+
+def test_draw_caption_leaves_a_short_label_where_it_always_was():
+    label = "senna"
+    img = video._draw_caption(
+        SolidBackground().frame(0, 0.0), "Senna took pole at Monaco in 1988.", label,
+    )
+
+    probe = Image.new("RGB", (video.WIDTH, video.HEIGHT), video.BG_COLOR)
+    draw = video.ImageDraw.Draw(probe)
+    expected = draw.textlength(
+        label.upper(), font=video._load_font(video._LABEL_FONT_SIZE, bold=True)
+    )
+
+    cols = _label_text_columns(img)
+    assert cols
+    assert min(cols) >= 80
+    assert abs(max(cols) - (80 + expected)) <= 4
+
+
 # The concat demuxer's list file is written by assemble_video and read
 # back by ffmpeg, so the only thing that matters about a path in it is
 # that the demuxer's quote parser recovers the path byte for byte.

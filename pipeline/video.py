@@ -235,6 +235,11 @@ _MIN_BODY_FONT_SIZE = 28
 # 84px of leading at the 64px body size, held proportional as the body
 # shrinks so a fitted block stays tight instead of airy.
 _LINE_HEIGHT_RATIO = 84 / 64
+# The topic label's size. It is one line sitting between the frame top
+# and the accent rule, so it is fitted by shrinking rather than
+# wrapping, see _fit_label.
+_LABEL_FONT_SIZE = 40
+_MIN_LABEL_FONT_SIZE = 20
 
 
 def _fit_caption(draw: ImageDraw.ImageDraw, text: str, max_width: int,
@@ -278,14 +283,52 @@ def _fit_caption(draw: ImageDraw.ImageDraw, text: str, max_width: int,
         size -= 4
 
 
+def _fit_label(draw: ImageDraw.ImageDraw, label: str,
+               max_width: int) -> ImageFont.FreeTypeFont:
+    """
+    Pick the largest label size that fits the text column on one line.
+
+    Both of the body's axes are bounded now, _wrap_text for the width
+    and _fit_caption for the height, and the topic label was the last
+    text in the frame still drawn at a fixed x in a fixed size with
+    neither. It overflowed the same silent way: the label is drawn from
+    x=80 with no clipping, so one wider than the column runs past the
+    right margin and off the frame, and being a single short line it
+    passed through every check the body has. The longest topic this repo
+    ships, "hamilton-verstappen-2021", already measures 664 of the 920px
+    available, so the headroom is about nine characters, and the live
+    fact source takes open ended "<driverId>-<season>" topics that come
+    from no fixed list at all.
+
+    Shrinking rather than wrapping, for a different reason than
+    _fit_caption's: the label occupying one line is the assumption
+    _CAPTION_TOP is measured against, and the accent rule under it is at
+    a fixed y, so a second label line would have to run through one or
+    the other. A fitted label does sit a little higher above the rule
+    than a full size one, which is the cost of keeping the words.
+
+    Measured on the uppercased string, since that is what gets drawn.
+    Measuring the label as passed would under-measure every lowercase
+    topic, which is all of them, and let through exactly the labels this
+    exists to catch.
+    """
+    size = _LABEL_FONT_SIZE
+    while True:
+        font = _load_font(size, bold=True)
+        if draw.textlength(label, font=font) <= max_width or size <= _MIN_LABEL_FONT_SIZE:
+            return font
+        size -= 2
+
+
 def _draw_caption(img: Image.Image, text: str, label: str) -> Image.Image:
     draw = ImageDraw.Draw(img)
+    max_width = WIDTH - 160
 
-    label_font = _load_font(40, bold=True)
-    draw.text((80, 140), label.upper(), font=label_font, fill=ACCENT_COLOR)
+    label_text = label.upper()
+    draw.text((80, 140), label_text, font=_fit_label(draw, label_text, max_width),
+              fill=ACCENT_COLOR)
     draw.rectangle([80, 200, 280, 205], fill=ACCENT_COLOR)
 
-    max_width = WIDTH - 160
     body_font, lines, line_height = _fit_caption(
         draw, text, max_width, _CAPTION_BOTTOM - _CAPTION_TOP
     )
