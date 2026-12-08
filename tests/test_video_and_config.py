@@ -96,6 +96,180 @@ def test_music_path_from_env_returns_path(monkeypatch, tmp_path):
     assert music_path_from_env() == tmp_path / "track.mp3"
 
 
+# The three selectors below are the rest of what this module's docstring
+# promises, and until now they had no tests at all: only the background
+# and music wiring above was covered. They are pure functions over the
+# environment, so there is no excuse for them being the untested ones,
+# and they are the functions that decide which implementation every run
+# of the pipeline uses.
+
+
+def test_fact_source_from_env_defaults_to_static(monkeypatch):
+    monkeypatch.delenv("PIPELINE_FACTS", raising=False)
+    from pipeline.config import fact_source_from_env
+    from pipeline.research import StaticF1FactSource
+
+    assert isinstance(fact_source_from_env(), StaticF1FactSource)
+
+
+def test_fact_source_from_env_selects_live(monkeypatch):
+    monkeypatch.setenv("PIPELINE_FACTS", "live")
+    from pipeline.config import fact_source_from_env
+    from pipeline.research import LiveF1ApiFactSource
+
+    assert isinstance(fact_source_from_env(), LiveF1ApiFactSource)
+
+
+def test_fact_source_from_env_rejects_unknown_choice(monkeypatch):
+    """The message has to quote the value it was given, not just the valid
+    set. A typo is the whole reason this error exists, and "expected
+    'static' or 'live'" on its own leaves the reader looking for the
+    variable without being told what it currently holds."""
+    monkeypatch.setenv("PIPELINE_FACTS", "statik")
+    from pipeline.config import fact_source_from_env
+
+    with pytest.raises(ValueError, match="PIPELINE_FACTS='statik'"):
+        fact_source_from_env()
+
+
+def test_fact_source_from_env_treats_an_empty_value_as_a_mistake(monkeypatch):
+    """`PIPELINE_FACTS=` in a shell sets the variable to the empty string
+    rather than leaving it unset, and os.environ.get only substitutes the
+    default when the key is absent. So an exported-but-blank selector is
+    refused instead of quietly meaning "static". Pinned because rewriting
+    the lookup as `os.environ.get(...) or "static"` looks like a tidy-up
+    and would silently turn a blank setting into the default."""
+    monkeypatch.setenv("PIPELINE_FACTS", "")
+    from pipeline.config import fact_source_from_env
+
+    with pytest.raises(ValueError, match="PIPELINE_FACTS=''"):
+        fact_source_from_env()
+
+
+def test_script_generator_from_env_defaults_to_template(monkeypatch):
+    monkeypatch.delenv("PIPELINE_SCRIPT", raising=False)
+    from pipeline.config import script_generator_from_env
+    from pipeline.script_gen import TemplateScriptGenerator
+
+    assert isinstance(script_generator_from_env(), TemplateScriptGenerator)
+
+
+def test_script_generator_from_env_selects_ollama_and_passes_no_overrides(monkeypatch):
+    """The selector constructs OllamaScriptGenerator with no arguments, which
+    is what leaves OLLAMA_MODEL and OLLAMA_HOST in charge. Passing a literal
+    here instead would make those two variables silently dead."""
+    monkeypatch.setenv("PIPELINE_SCRIPT", "ollama")
+    monkeypatch.setenv("OLLAMA_MODEL", "mistral")
+    monkeypatch.setenv("OLLAMA_HOST", "http://box:11434/")
+    from pipeline.config import script_generator_from_env
+    from pipeline.script_gen import OllamaScriptGenerator
+
+    gen = script_generator_from_env()
+    assert isinstance(gen, OllamaScriptGenerator)
+    assert gen._model == "mistral"
+    assert gen._host == "http://box:11434"
+
+
+def test_script_generator_from_env_selects_anthropic_without_checking_for_a_key(monkeypatch):
+    """Documents rather than endorses where the missing-key failure lands.
+    Selection succeeds with ANTHROPIC_API_KEY unset and the complaint only
+    arrives at generate(), which is one stage after research has already
+    run. voice_from_env refuses piper without PIPER_MODEL_PATH at selection
+    time instead, so the two selectors disagree about when a missing
+    credential should be reported. If that asymmetry is ever resolved in
+    favour of failing early, this test is the one that should change."""
+    monkeypatch.setenv("PIPELINE_SCRIPT", "anthropic")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    from pipeline.config import script_generator_from_env
+    from pipeline.script_gen import AnthropicScriptGenerator
+
+    gen = script_generator_from_env()
+    assert isinstance(gen, AnthropicScriptGenerator)
+    with pytest.raises(RuntimeError, match="ANTHROPIC_API_KEY"):
+        gen.generate("senna", [])
+
+
+def test_script_generator_from_env_rejects_unknown_choice(monkeypatch):
+    monkeypatch.setenv("PIPELINE_SCRIPT", "claude")
+    from pipeline.config import script_generator_from_env
+
+    with pytest.raises(ValueError, match="PIPELINE_SCRIPT='claude'") as excinfo:
+        script_generator_from_env()
+    # all three accepted values, so the reader does not have to open config.py
+    assert "template" in str(excinfo.value)
+    assert "ollama" in str(excinfo.value)
+    assert "anthropic" in str(excinfo.value)
+
+
+def test_voice_from_env_defaults_to_espeak(monkeypatch):
+    monkeypatch.delenv("PIPELINE_VOICE", raising=False)
+    from pipeline.config import voice_from_env
+    from pipeline.tts import EspeakVoice
+
+    assert isinstance(voice_from_env(), EspeakVoice)
+
+
+def test_voice_from_env_selects_piper_and_derives_the_config_path(monkeypatch, tmp_path):
+    """PIPER_MODEL_PATH names the .onnx only. Piper needs its .json config
+    too, and the single variable is enough because PiperVoice derives the
+    second path from the first, which is only true while the selector keeps
+    passing one argument."""
+    model = tmp_path / "en_US-lessac-medium.onnx"
+    model.write_bytes(b"not a real model")
+    monkeypatch.setenv("PIPELINE_VOICE", "piper")
+    monkeypatch.setenv("PIPER_MODEL_PATH", str(model))
+    from pipeline.config import voice_from_env
+    from pipeline.tts import PiperVoice
+
+    voice = voice_from_env()
+    assert isinstance(voice, PiperVoice)
+    assert voice._model_path == model
+    assert voice._config_path == Path(str(model) + ".json")
+
+
+def test_voice_from_env_refuses_piper_without_a_model_path(monkeypatch):
+    monkeypatch.setenv("PIPELINE_VOICE", "piper")
+    monkeypatch.delenv("PIPER_MODEL_PATH", raising=False)
+    from pipeline.config import voice_from_env
+
+    with pytest.raises(RuntimeError, match="PIPER_MODEL_PATH"):
+        voice_from_env()
+
+
+def test_voice_from_env_refuses_piper_with_an_empty_model_path(monkeypatch):
+    """`if not model_path` rather than `if model_path is None` is what makes
+    an exported-but-blank PIPER_MODEL_PATH say what to set, instead of
+    building a PiperVoice on Path("") and reporting a model missing from the
+    current directory."""
+    monkeypatch.setenv("PIPELINE_VOICE", "piper")
+    monkeypatch.setenv("PIPER_MODEL_PATH", "")
+    from pipeline.config import voice_from_env
+
+    with pytest.raises(RuntimeError, match="PIPER_MODEL_PATH"):
+        voice_from_env()
+
+
+def test_voice_from_env_refuses_piper_when_the_model_file_is_missing(monkeypatch, tmp_path):
+    """A path that points nowhere fails while the pipeline is still being
+    assembled, before any narration is synthesized, and the message names
+    the path that was tried."""
+    missing = tmp_path / "voices" / "absent.onnx"
+    monkeypatch.setenv("PIPELINE_VOICE", "piper")
+    monkeypatch.setenv("PIPER_MODEL_PATH", str(missing))
+    from pipeline.config import voice_from_env
+
+    with pytest.raises(FileNotFoundError, match="absent.onnx"):
+        voice_from_env()
+
+
+def test_voice_from_env_rejects_unknown_choice(monkeypatch):
+    monkeypatch.setenv("PIPELINE_VOICE", "elevenlabs")
+    from pipeline.config import voice_from_env
+
+    with pytest.raises(ValueError, match="PIPELINE_VOICE='elevenlabs'"):
+        voice_from_env()
+
+
 def _text_height(font, text="Ayrton Senna"):
     from PIL import ImageDraw
 
