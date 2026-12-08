@@ -9,6 +9,7 @@ run somewhere with real network access, which is exactly the point of
 separating parsing from the network call.
 """
 
+import json
 import sys
 from pathlib import Path
 
@@ -218,6 +219,65 @@ def test_split_script_response_allows_content_on_the_line_after_a_label():
     assert script.hook == "The king of F1 is crowned again."
     assert script.lines == ["He won nine races."]
     assert script.cta == "Follow."
+
+
+def test_split_script_response_drops_a_body_line_that_is_only_a_bullet():
+    """
+    Regression test for a blank body line. The blank test ran on the raw
+    line, before the bullet characters were stripped, so a line that was
+    nothing but those characters passed it and came back as an empty
+    string in the body. A model that kept the first cut's "---"
+    separator habit is the realistic way in, and the clip then carries a
+    silent segment captioned with nothing, narrated out of an empty
+    espeak call.
+    """
+    raw = (
+        "HOOK: Here is a fact.\n"
+        "BODY: Senna took pole 65 times.\n"
+        "---\n"
+        "He won 41 races.\n"
+        "CTA: Follow for more."
+    )
+    script = _split_script_response(raw)
+    assert script.lines == ["Senna took pole 65 times.", "He won 41 races."]
+
+
+def test_split_script_response_drops_every_shape_of_bullet_only_line():
+    """
+    The stripped set is "-", the bullet character and the space, so each
+    of them alone, and any run of them, is a line with no sentence on
+    it. Checked together because they are one defect, not four.
+    """
+    raw = "HOOK: H\nBODY: one\n-\n\u2022\n- \u2022 -\ntwo\nCTA: C"
+    script = _split_script_response(raw)
+    assert script.lines == ["one", "two"]
+    assert "" not in script.all_lines()
+
+
+def test_split_script_response_rejects_a_body_of_bullets_and_nothing_else():
+    """
+    The existing "BODY section parsed empty" guard only fired when the
+    section held no non blank lines at all. A body of nothing but
+    bullets used to clear it with a list of empty strings, which is the
+    same empty body wearing a list around it.
+    """
+    with pytest.raises(ValueError) as excinfo:
+        _split_script_response("HOOK: H\nBODY:\n-\n---\nCTA: C")
+    assert "BODY" in str(excinfo.value)
+
+
+def test_both_parsers_agree_about_a_blank_body_line():
+    """
+    _script_from_ollama_response drops a blank body line and the labeled
+    text path has to agree, the same way they already agree about an
+    empty hook and cta. Neither may hand a line with nothing to narrate
+    to the voice stage.
+    """
+    labeled = _split_script_response("HOOK: H\nBODY: one\n   \n-\ntwo\nCTA: C")
+    decoded = _script_from_ollama_response(
+        json.dumps({"hook": "H", "body": ["one", "   ", "two"], "cta": "C"})
+    )
+    assert labeled.lines == decoded.lines == ["one", "two"]
 
 
 def test_script_prompt_includes_every_fact():

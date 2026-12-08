@@ -126,6 +126,18 @@ def _split_script_response(text: str) -> Script:
     cta is an incomplete script, not a script with a blank line in it:
     it reaches the voice stage as a line with nothing to narrate, and
     the hook additionally becomes the clip's title and caption.
+
+    A body line is tested for emptiness after its bullet is stripped
+    rather than before. The blank test used to read the raw line, so a
+    line holding nothing but the characters that are about to be
+    stripped away passed it and then became an empty string in the
+    body: a "---" left over from the first cut's separator format, or a
+    bullet with no sentence after it. That is the same line with
+    nothing to narrate the hook and cta are checked for, and it carries
+    further than they do, since every body line is also rendered as its
+    own video segment, so an empty one is a silent segment captioned
+    with nothing. The JSON path drops its blank body lines, so this is
+    the two parsers agreeing rather than a new rule.
     """
     import re
 
@@ -141,7 +153,11 @@ def _split_script_response(text: str) -> Script:
     body = _section("BODY", ["CTA"])
     cta = _section("CTA", [])
 
-    lines = [line.strip("-• ").strip() for line in body.splitlines() if line.strip()]
+    lines = [
+        stripped
+        for stripped in (line.strip("-• ").strip() for line in body.splitlines())
+        if stripped
+    ]
     if not lines:
         raise ValueError(f"BODY section parsed empty, raw response:\n{text}")
     for name, value in (("HOOK", hook), ("CTA", cta)):
