@@ -168,6 +168,51 @@ def test_static_fact_source_names_the_topic_and_entry_of_a_bad_fact(tmp_path):
     assert "txt" in message, "the message should show the key actually written"
 
 
+@pytest.mark.parametrize("blank", ["", "   ", "\n", "\t "])
+def test_static_fact_source_rejects_a_fact_whose_text_holds_no_words(tmp_path, blank):
+    """
+    The quiet one, because the entry looks complete: 'text' is present and
+    is a string, so every check in front of this one passed. The fact then
+    becomes a spoken line of the script, espeak is handed nothing to say,
+    and _draw_caption draws a card with the topic label and the accent rule
+    and no sentence under them. ffmpeg encodes that card and the concat
+    step splices it in, so the finished clip carries a blank flash between
+    two real lines with nothing anywhere reporting it.
+
+    Both spellings a hand edited file produces are refused: a key left
+    empty, and one holding only whitespace.
+    """
+    path = _write_facts_file(
+        tmp_path,
+        {
+            "senna": [
+                {"text": "A good fact."},
+                {"text": blank, "year": 1994},
+            ]
+        },
+    )
+
+    with pytest.raises(ValueError) as excinfo:
+        StaticF1FactSource(data_path=path)
+    message = str(excinfo.value)
+    assert str(path) in message
+    assert "senna" in message
+    assert "2" in message, "the message should say which entry is wrong"
+
+
+def test_static_fact_source_keeps_a_text_that_has_content_and_loose_spacing(tmp_path):
+    """
+    A guard against the check above reaching further than emptiness. The
+    file's own spelling of a fact with content is kept verbatim, spacing
+    included, because this loader checks the data rather than editing it.
+    Stripping here would quietly disagree with what the file says.
+    """
+    path = _write_facts_file(tmp_path, {"senna": [{"text": "  A fact.  "}]})
+
+    fact = StaticF1FactSource(data_path=path).get_facts("senna")[0]
+    assert fact.text == "  A fact.  "
+
+
 def test_static_fact_source_rejects_a_misspelled_optional_field(tmp_path):
     """
     'catagory' is the sneaky one: the entry has its required text, so it
