@@ -7,11 +7,44 @@ Usage:
 """
 
 import argparse
-import os
 from pathlib import Path
 
+from pipeline.config import fact_source_from_env
 from pipeline.pipeline import Pipeline
-from pipeline.research import StaticF1FactSource
+from pipeline.research import FactSource
+
+
+def print_topics(source: FactSource):
+    """
+    Print whatever the configured fact source can enumerate.
+
+    This asks the source rather than re-reading PIPELINE_FACTS, which
+    matters for two reasons. The decision about which source is
+    configured belongs to fact_source_from_env, and spelling it a second
+    time here meant a value that selector refuses was read as the
+    static default: `PIPELINE_FACTS=api --list-topics` printed the
+    curated static list and exited 0, so a typo in the variable produced
+    a list of topics the configured pipeline could not run. Asking the
+    source also means the "no fixed list" explanation comes from the
+    source that has it, instead of being restated here where it can
+    drift away from the real one.
+
+    FactSource.topics is declared raising NotImplementedError, so a
+    source with nothing to enumerate says so through the contract it
+    already has. LiveF1ApiFactSource raises it with its own explanation
+    of why driverId-season pairs are open ended.
+    """
+    try:
+        topics = source.topics()
+    except NotImplementedError as exc:
+        reason = str(exc).strip()
+        print(reason or "The configured fact source has no fixed list of topics.")
+        print("Pass one with --topic.")
+        return
+
+    print("Available topics:")
+    for t in topics:
+        print(f"  - {t}")
 
 
 def main():
@@ -22,13 +55,7 @@ def main():
     args = parser.parse_args()
 
     if args.list_topics or not args.topic:
-        if os.environ.get("PIPELINE_FACTS", "static") == "live":
-            print("PIPELINE_FACTS=live uses open ended '<driverId>-<season>' topics, "
-                  "e.g. verstappen-2024, there's no fixed list to print.")
-        else:
-            print("Available topics:")
-            for t in StaticF1FactSource().topics():
-                print(f"  - {t}")
+        print_topics(fact_source_from_env())
         if not args.topic:
             return
 
