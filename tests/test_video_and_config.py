@@ -385,6 +385,55 @@ def test_resolve_music_path_accepts_a_real_file(tmp_path):
     assert video._resolve_music_path(str(track)) == track
 
 
+def _mix_argv(monkeypatch, tmp_path):
+    """The argv _mix_in_music hands ffmpeg, with ffmpeg itself stubbed out.
+    The mix is one pass over two decoded audio streams, so what it does to
+    the narration is decided entirely by the filter graph in here."""
+    seen = {}
+    monkeypatch.setattr(video, "_run_ffmpeg", lambda cmd: seen.setdefault("cmd", cmd))
+    video._mix_in_music(
+        tmp_path / "clip.mp4", tmp_path / "track.mp3", tmp_path / "out.mp4"
+    )
+    return seen["cmd"]
+
+
+def test_music_mix_does_not_let_amix_halve_the_narration(monkeypatch, tmp_path):
+    """amix divides its sum by the number of inputs unless normalize is
+    turned off, so two inputs cost the narration 6.0 dB against the same
+    clip rendered without music, whatever the track held, silence
+    included. Ducking the music never came into it."""
+    cmd = _mix_argv(monkeypatch, tmp_path)
+    graph = cmd[cmd.index("-filter_complex") + 1]
+    assert "normalize=0" in graph
+
+
+def test_music_mix_keeps_the_voice_on_top_and_the_sum_in_range(monkeypatch, tmp_path):
+    """With amix's division off the levels are this module's to get right:
+    the music has to stay at its documented fraction of the narration, and
+    the two together must not be able to sum past full scale."""
+    assert video._MUSIC_GAIN / video._NARRATION_GAIN == pytest.approx(video._MUSIC_LEVEL)
+    assert video._NARRATION_GAIN + video._MUSIC_GAIN == pytest.approx(1.0)
+
+    cmd = _mix_argv(monkeypatch, tmp_path)
+    graph = cmd[cmd.index("-filter_complex") + 1]
+    assert f"volume={video._NARRATION_GAIN:.4f}" in graph
+    assert f"volume={video._MUSIC_GAIN:.4f}" in graph
+
+
+def test_music_mix_adds_the_track_without_dropping_the_narration(monkeypatch, tmp_path):
+    """Both decoded audio streams reach the mix and the mixed result is what
+    gets mapped out, so the narration is still in the finished clip rather
+    than swapped out for the music. The picture is copied through
+    untouched; only the audio is re-encoded."""
+    cmd = _mix_argv(monkeypatch, tmp_path)
+    graph = cmd[cmd.index("-filter_complex") + 1]
+    assert "[0:a]" in graph
+    assert "[1:a]" in graph
+    assert cmd[cmd.index("-map") + 1] == "0:v"
+    assert "[aout]" in cmd
+    assert cmd[cmd.index("-c:v") + 1] == "copy"
+
+
 def _caption_wrap(text):
     """_draw_caption's exact wrap setup: the 64px bold body face and the
     WIDTH - 160 text column it lays lines out in."""
