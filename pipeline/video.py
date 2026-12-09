@@ -479,11 +479,42 @@ def _resolve_music_path(music_path) -> Path:
     return path
 
 
+# How far under the narration the music bed sits, as a fraction of it.
+# This is a ratio between the two tracks rather than a level against
+# full scale, because what the setting is for is keeping the voice on
+# top of the music.
+_MUSIC_LEVEL = 0.12
+
+# amix sums its inputs and then, unless normalize is turned off, divides
+# that sum by however many inputs there were. With two of them it halved
+# the narration, so setting PIPELINE_MUSIC_PATH made the voice 6.0 dB
+# quieter than the same clip rendered without music, measured on the
+# encoded output. It did so no matter what the track held, silence
+# included, because the divisor is the input count and has nothing to do
+# with the music: ducking the music to 12% never entered into where the
+# narration landed, which is the opposite of what this module and the
+# README both describe. It is also the quietest kind of wrong, since the
+# clip renders, encodes and plays, it just plays with the voice pulled
+# halfway down behind a bed that was supposed to sit under it.
+#
+# normalize=0 leaves a plain sum, which puts the levels back in this
+# module's hands, and the two gains below scale the pair so the loudest
+# the sum can reach is full scale instead of 1.12 of it. The music keeps
+# its 0.12 ratio against the voice, and the voice gives up 0.98 dB
+# against the no-music render rather than 6.02 dB.
+_NARRATION_GAIN = 1 / (1 + _MUSIC_LEVEL)
+_MUSIC_GAIN = _MUSIC_LEVEL / (1 + _MUSIC_LEVEL)
+
+
 def _mix_in_music(video_path: Path, music_path: Path, out_path: Path) -> Path:
     """
     Loops the track if it's shorter than the video, ducks it to well
     under the narration, and mixes rather than replaces the narration
     track. Video stream is copied untouched, only audio is re-encoded.
+
+    Both tracks are scaled here before the mix rather than left to
+    amix's own normalisation, see _NARRATION_GAIN above for what that
+    normalisation was doing to the narration.
     """
     _run_ffmpeg(
         [
@@ -491,7 +522,10 @@ def _mix_in_music(video_path: Path, music_path: Path, out_path: Path) -> Path:
             "-i", str(video_path),
             "-stream_loop", "-1", "-i", str(music_path),
             "-filter_complex",
-            "[1:a]volume=0.12[bg];[0:a][bg]amix=inputs=2:duration=first:dropout_transition=2[aout]",
+            f"[0:a]volume={_NARRATION_GAIN:.4f}[narr];"
+            f"[1:a]volume={_MUSIC_GAIN:.4f}[bg];"
+            "[narr][bg]amix=inputs=2:normalize=0:duration=first:"
+            "dropout_transition=2[aout]",
             "-map", "0:v", "-map", "[aout]",
             "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
             "-shortest",
