@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 
 from pipeline.research import StaticF1FactSource, Fact
-from pipeline.script_gen import TemplateScriptGenerator, Script
+from pipeline.script_gen import TemplateScriptGenerator, Script, _split_script_response
 from pipeline.metadata import generate_metadata
 
 
@@ -354,3 +354,70 @@ def test_metadata_omits_the_topic_tag_when_the_topic_has_no_tag_characters():
     meta = generate_metadata("-", script)
     assert meta.hashtags == ["#F1", "#Formula1", "#F1Facts", "#Motorsport"]
     assert all(len(tag) > 1 for tag in meta.hashtags)
+
+
+def test_metadata_title_is_a_single_line_when_the_hook_spans_lines():
+    """
+    The hook really can arrive with a newline in it, so this goes
+    through the parser rather than hand building the Script: the labeled
+    text parser captures a HOOK section across newlines deliberately, to
+    tolerate a model that answers with the hook under the label or
+    wrapped over two lines. The title built from it is a single line
+    field wherever the clip is uploaded.
+    """
+    script = _split_script_response(
+        "HOOK:\n"
+        "Senna's 1988 Monaco lap\n"
+        "was 1.427s faster than Prost.\n\n"
+        "BODY:\n- He led by 50 seconds before retiring.\n\n"
+        "CTA:\nFollow for more F1 history.\n"
+    )
+    assert "\n" in script.hook
+    meta = generate_metadata("senna", script)
+    assert meta.title == "Senna's 1988 Monaco lap was 1.427s faster than Prost"
+
+
+def test_metadata_title_holds_no_whitespace_a_single_line_field_cannot_show():
+    hook = "Monaco 1988\twas\nSenna's" + " best lap ever recorded in qualifying"
+    meta = generate_metadata("senna", Script(hook=hook, lines=["one"], cta="Go."))
+    assert not any(ch in meta.title for ch in "\n\r\t")
+    assert "  " not in meta.title
+
+
+def test_metadata_title_cut_keeps_the_cap_whatever_the_hook_looks_like():
+    """
+    Exercises the cut itself. The 60 char assertion already existed but
+    every static topic produces a hook shorter than that, so no test
+    reached the branch that does the cutting.
+    """
+    hooks = [
+        "x" * 70,
+        "Supercalifragilisticexpialidociousandthensomemoreletters plus words here",
+        "A verylongsinglewordthatgoesonandonandonandonandonandonandon tail",
+        "Why Senna is still the benchmark for raw qualifying pace in F1!!!",
+        "y" * 55 + "   " + "zzzz more words to push this one over the cap",
+        "word " * 40,
+    ]
+    for hook in hooks:
+        title = generate_metadata("senna", Script(hook=hook, lines=["one"], cta="Go.")).title
+        assert len(title) <= 60, (hook, title)
+        assert title.endswith("...")
+        assert not title[:-3].endswith(" "), f"gap left before the ellipsis: {title!r}"
+
+
+def test_metadata_title_cut_does_not_throw_the_title_away_for_a_long_first_word():
+    """
+    The boundary cut used to run unconditionally, so a hook opening with
+    one long token backed all the way up to the word in front of it and
+    the whole title became "A...".
+    """
+    hook = "A verylongsinglewordthatgoesonandonandonandonandonandonandon tail"
+    title = generate_metadata("senna", Script(hook=hook, lines=["one"], cta="Go.")).title
+    assert title.startswith("A verylongsingleword")
+    assert len(title) > 40
+
+
+def test_metadata_title_cut_still_prefers_a_word_boundary():
+    hook = "Why Senna is still the benchmark for raw qualifying pace in F1 today"
+    title = generate_metadata("senna", Script(hook=hook, lines=["one"], cta="Go.")).title
+    assert title == "Why Senna is still the benchmark for raw qualifying pace..."
