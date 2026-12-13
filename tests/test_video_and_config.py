@@ -921,3 +921,32 @@ def test_animated_segment_renders_at_least_one_frame(monkeypatch, tmp_path):
     """A line whose wav is empty or near enough still has to produce a
     picture, otherwise ffmpeg is handed an image sequence with no images."""
     assert _animated_frame_count(monkeypatch, tmp_path, 0.0, fps=12) == 1
+
+
+def test_every_voxel_column_is_visible_in_the_settled_skyline():
+    """
+    Every column's block has to come to rest somewhere the frame shows it.
+
+    The resting row was drawn from randint(3, _ROWS - 1) against a _ROWS of
+    17, where 1920px holds 16 rows of the 120px cell, and randint's bound is
+    inclusive, so row 16 was reachable. A block drawn there spans y -120 to
+    -6, entirely above the top edge: the column dropped to a rest it could
+    not be seen at, and the idle bounce only ever pushed a few of its 114
+    pixels back into frame before taking them out again. Nine columns drawn
+    from fourteen rows meant close to half of all seeds lost a column from
+    the skyline this way, the per topic seeds Pipeline.run derives included.
+
+    Checked on the rendered pixels rather than on the row numbers, so the
+    assertion is about what the frame shows and not about a copy of the
+    geometry living in the test.
+    """
+    for seed in range(30):
+        bg = VoxelDropBackground(seed=seed)
+        px = bg.frame(0, 4.0).load()
+        for col in range(bg._COLS):
+            x = col * bg._CELL + bg._CELL // 2
+            shades = {px[x, y] for y in range(HEIGHT)}
+            assert len(shades) > 1, (
+                f"seed {seed} column {col} (resting row {bg._targets[col]}) "
+                f"draws no block anywhere in the frame"
+            )

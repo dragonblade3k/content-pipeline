@@ -193,14 +193,34 @@ class VoxelDropBackground(BackgroundRenderer):
     """
 
     _COLS = 9
-    _ROWS = 17
     _CELL = WIDTH // _COLS
     _FPS = 12
     _DROP_SECONDS = 1.2
+    # The highest row a column may settle on. Rows are numbered from zero at
+    # the bottom and a block at row r is drawn with its top edge at
+    # HEIGHT - r*_CELL - _CELL, so the frame holds HEIGHT // _CELL of them and
+    # the last one that clears the top edge is one below that count.
+    #
+    # The bound used to be `_ROWS - 1` against a `_ROWS = 17` that was never
+    # the number of rows 1920px holds at a 120px cell, which is 16, and
+    # randint's upper bound is inclusive, so row 16 was reachable. A block
+    # there spans y -120 to -6: entirely above the frame. That column dropped
+    # to a rest it could not be seen at, and the idle bounce pushed at most 13
+    # of its 114 pixels back over the top edge and took them out again every
+    # cycle, so it read as a sliver flickering along the frame's top rather
+    # than as part of the skyline. Nine columns drawn from fourteen rows put
+    # it in close to half of all seeds, which includes the per topic seeds
+    # Pipeline.run derives, so a topic either had a full skyline or quietly
+    # rendered one column short for every clip it ever produced.
+    #
+    # Derived from the geometry rather than written down as a second number,
+    # since a count that disagreed with the frame it describes is what went
+    # wrong in the first place.
+    _TOP_ROW = HEIGHT // _CELL - 1
 
     def __init__(self, seed: int = 0):
         rng = random.Random(seed)
-        self._targets = [rng.randint(3, self._ROWS - 1) for _ in range(self._COLS)]
+        self._targets = [rng.randint(3, self._TOP_ROW) for _ in range(self._COLS)]
         self._colors = [rng.choice(_BLOCK_COLORS) for _ in range(self._COLS)]
 
     def frame_rate(self) -> int:
