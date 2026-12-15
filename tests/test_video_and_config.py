@@ -50,14 +50,52 @@ def test_voxel_background_differs_by_seed():
     assert a.tobytes() != b.tobytes()
 
 
+def _settled_skyline(bg, elapsed_seconds):
+    """The skyline a frame actually shows: for each column, its block's
+    colour and the top edge of that block's run down the column's centre
+    line. The 6px gutter between columns is background whatever rows the
+    blocks rest on, so it gives a reliable sample of the background shade
+    to measure the runs against."""
+    px = bg.frame(0, elapsed_seconds).load()
+    background = px[bg._CELL - 3, HEIGHT // 2]
+    skyline = []
+    for col in range(bg._COLS):
+        x = col * bg._CELL + bg._CELL // 2
+        block = [y for y in range(HEIGHT) if px[x, y] != background]
+        assert block, f"column {col} draws no block at {elapsed_seconds}s"
+        skyline.append((px[x, block[0]], block[0]))
+    return skyline
+
+
 def test_voxel_background_settles_after_drop_window():
-    """Past the drop window the layout should stop changing shape drastically,
-    it should only idle-bounce, i.e. two frames a full second apart once
-    settled should still look like the same skyline (same block columns lit)."""
-    bg = VoxelDropBackground(seed=7)
-    early = bg.frame(0, 5.0)
-    later = bg.frame(0, 6.0)
-    assert early.size == later.size
+    """
+    Past the drop window the skyline stops moving as a whole and only
+    idle-bounces, so two frames a full second apart show the same columns
+    in the same colours, each still within its own row.
+
+    This used to assert `early.size == later.size`, which is true of any
+    two frames from a fixed size renderer and would have passed on a
+    renderer that threw the skyline away and drew a new one every second.
+    The drop window is the one thing frame() branches on, so the settled
+    branch is worth an assertion about the thing it exists to do.
+
+    A whole cell of movement is the threshold because that is a column
+    changing row. The idle bounce is a fraction of a cell by construction,
+    and the test stays out of the business of knowing which fraction.
+    """
+    for seed in range(6):
+        bg = VoxelDropBackground(seed=seed)
+        early = _settled_skyline(bg, 5.0)
+        later = _settled_skyline(bg, 6.0)
+        assert [colour for colour, _ in early] == [colour for colour, _ in later], (
+            f"seed {seed} recoloured the skyline between 5s and 6s"
+        )
+        for col, ((_, early_top), (_, later_top)) in enumerate(zip(early, later)):
+            assert abs(early_top - later_top) < bg._CELL, (
+                f"seed {seed} column {col} moved {abs(early_top - later_top)}px "
+                f"between 5s and 6s, a whole row or more: that is a redrawn "
+                f"skyline, not an idle bounce"
+            )
 
 
 def test_background_from_env_defaults_to_solid(monkeypatch):
