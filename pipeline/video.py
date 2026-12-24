@@ -218,6 +218,25 @@ class VoxelDropBackground(BackgroundRenderer):
     # wrong in the first place.
     _TOP_ROW = HEIGHT // _CELL - 1
 
+    # The row a column starts its drop from, one clear cell above the frame.
+    # A block at row r has its top edge at HEIGHT - r*_CELL - _CELL, so row
+    # HEIGHT // _CELL rests its bottom edge exactly on the frame's top edge
+    # and one past that clears it by a full cell, mirroring the clearance the
+    # start row already had on the side it was on.
+    #
+    # It started at row -2, which is below the bottom edge, so every column
+    # rose into place from underneath rather than dropping onto it. The class
+    # is named for a drop, _DROP_SECONDS and drop_progress time one, the
+    # ease-out curve in frame() decelerates into the rest the way a falling
+    # block does, and the class docstring, the README's upgrade section and
+    # its closing notes all describe blocks dropping in and settling into a
+    # skyline. The animation was the only thing that disagreed, and it
+    # disagreed silently: a column that rises into row 7 and one that falls
+    # into row 7 settle identically, so every frame past _DROP_SECONDS
+    # matches either way and nothing downstream could notice. Only the first
+    # 1.2 seconds of each caption card ran backwards.
+    _START_ROW = HEIGHT // _CELL + 1
+
     def __init__(self, seed: int = 0):
         rng = random.Random(seed)
         self._targets = [rng.randint(3, self._TOP_ROW) for _ in range(self._COLS)]
@@ -233,7 +252,7 @@ class VoxelDropBackground(BackgroundRenderer):
         eased = 1 - (1 - drop_progress) ** 3
         for col in range(self._COLS):
             target_row = self._targets[col]
-            row = -2 + eased * (target_row + 2)
+            row = self._START_ROW - eased * (self._START_ROW - target_row)
             if drop_progress >= 1.0:
                 row = target_row + math.sin(elapsed_seconds * 2.0 + col) * 0.15
             x0 = col * self._CELL

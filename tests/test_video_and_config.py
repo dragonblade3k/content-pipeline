@@ -98,6 +98,86 @@ def test_voxel_background_settles_after_drop_window():
             )
 
 
+def _column_block_spans(bg, elapsed_seconds):
+    """Each column's block as the frame actually shows it: the top and bottom
+    edge of its run down the column's centre line, clipped to the frame. Same
+    sampling as _settled_skyline, the 6px gutter between columns is
+    background whatever the blocks are doing, so it gives a reliable shade to
+    measure each run against."""
+    px = bg.frame(0, elapsed_seconds).load()
+    background = px[bg._CELL - 3, HEIGHT // 2]
+    spans = []
+    for col in range(bg._COLS):
+        x = col * bg._CELL + bg._CELL // 2
+        block = [y for y in range(HEIGHT) if px[x, y] != background]
+        assert block, f"column {col} draws no block at {elapsed_seconds}s"
+        spans.append((block[0], block[-1]))
+    return spans
+
+
+def test_voxel_blocks_reach_the_skyline_from_above():
+    """
+    Mid drop every block has to sit above where it comes to rest, because
+    the blocks drop onto the skyline rather than rise into it.
+
+    The interpolation ran the other way. It started each column at row -2,
+    two rows below the bottom of the frame, and eased upward to the resting
+    row, so the field assembled itself from underneath the bottom edge. The
+    class is named for a drop, _DROP_SECONDS and drop_progress time one, the
+    ease-out curve decelerates into the rest the way a falling block does,
+    and the class docstring, the README's upgrade section and its closing
+    notes all describe blocks dropping in and settling into a skyline.
+
+    Nothing downstream could catch it: a column that rises into row 7 and
+    one that falls into row 7 settle identically, so every frame past the
+    drop window matches either way and only the first 1.2 seconds of each
+    caption card were inverted. That is also why it is worth an assertion
+    rather than a glance, the settled frames every other voxel test looks at
+    are exactly the frames that cannot tell the two apart.
+
+    Measured on the bottom edge rather than the top, since a block still
+    partly above the frame has its top edge clipped to y=0 while its bottom
+    edge is on frame and travelling the whole way. Checked on rendered
+    pixels so the assertion is about what the frame shows and not about a
+    copy of the geometry living in the test.
+    """
+    for seed in range(12):
+        bg = VoxelDropBackground(seed=seed)
+        mid = _column_block_spans(bg, bg._DROP_SECONDS * 0.4)
+        settled = _column_block_spans(bg, 4.0)
+        for col, ((_, mid_bottom), (_, rest_bottom)) in enumerate(zip(mid, settled)):
+            assert mid_bottom < rest_bottom, (
+                f"seed {seed} column {col} sits at y{mid_bottom} partway "
+                f"through the drop and rests at y{rest_bottom}, so it reached "
+                f"the skyline from below instead of dropping onto it"
+            )
+
+
+def test_voxel_blocks_start_the_drop_clear_of_the_frame():
+    """
+    The opening frame of a caption card shows the skyline not yet arrived,
+    so no column may already be sitting in it.
+
+    This is the other half of the start row: it has to be outside the frame,
+    not merely above the resting row, or the drop begins with blocks part
+    way down and the first caption card opens mid animation. The old start
+    row satisfied this on the wrong side of the frame, which is how a drop
+    running backwards still looked deliberate in a thumbnail.
+    """
+    for seed in range(12):
+        bg = VoxelDropBackground(seed=seed)
+        px = bg.frame(0, 0.0).load()
+        background = px[bg._CELL - 3, HEIGHT // 2]
+        for col in range(bg._COLS):
+            x = col * bg._CELL + bg._CELL // 2
+            drawn = [y for y in range(HEIGHT) if px[x, y] != background]
+            assert not drawn, (
+                f"seed {seed} column {col} already draws {len(drawn)}px of "
+                f"block in the frame at 0s, so its drop starts inside the "
+                f"frame instead of clear of it"
+            )
+
+
 def test_background_from_env_defaults_to_solid(monkeypatch):
     monkeypatch.delenv("PIPELINE_BACKGROUND", raising=False)
     from pipeline.config import background_from_env
