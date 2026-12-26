@@ -24,6 +24,7 @@ from pipeline.script_gen import (
     _script_from_ollama_response,
     _body_lines,
     _ollama_script_prompt,
+    _text_from_anthropic_response,
 )
 from pipeline.research import Fact
 
@@ -820,3 +821,88 @@ def test_a_retyped_constructors_is_reported_as_an_array_drift():
     text = _drift_message(_standings(Constructors={"name": "Red Bull"}))
     assert "Constructors" in text
     assert "array" in text
+
+
+# The Anthropic path's own boundary. These build the response by hand
+# rather than importing the SDK, for the same reason the Ollama tests
+# decode a string instead of calling a server: anthropic is an upgrade
+# path extra that CI deliberately does not install, and the only thing
+# this parser reads off a response is attributes.
+
+
+class _Block:
+    """One content block. Only the attributes this parser reads exist."""
+
+    def __init__(self, type_: str, **fields):
+        self.type = type_
+        for name, value in fields.items():
+            setattr(self, name, value)
+
+
+class _AnthropicResponse:
+    def __init__(self, content, stop_reason="end_turn"):
+        self.content = content
+        self.stop_reason = stop_reason
+
+
+def _text_raising(response):
+    with pytest.raises(Exception) as caught:
+        _text_from_anthropic_response(response, "claude-test")
+    return caught.value
+
+
+def test_an_ordinary_anthropic_response_is_read_exactly_as_before():
+    response = _AnthropicResponse([_Block("text", text="HOOK: a\nBODY: b\nCTA: c")])
+    assert _text_from_anthropic_response(response, "claude-test") == (
+        "HOOK: a\nBODY: b\nCTA: c"
+    )
+
+
+def test_a_thinking_block_in_front_does_not_hide_the_script():
+    # An extended thinking model answers with its reasoning first, and that
+    # block carries no 'text' at all. Indexing block zero made a response
+    # holding a perfectly good script one position further along an
+    # AttributeError against an SDK class.
+    response = _AnthropicResponse([
+        _Block("thinking", thinking="Let me think about the hook."),
+        _Block("text", text="HOOK: a\nBODY: b\nCTA: c"),
+    ])
+    assert _text_from_anthropic_response(response, "claude-test") == (
+        "HOOK: a\nBODY: b\nCTA: c"
+    )
+
+
+def test_an_empty_content_list_names_the_model_instead_of_an_indexerror():
+    err = _text_raising(_AnthropicResponse([]))
+    assert isinstance(err, RuntimeError)
+    assert "claude-test" in str(err)
+    assert "no script text" in str(err)
+
+
+def test_a_turn_cut_off_at_the_token_budget_says_so():
+    # The one case the caller can act on directly, and the one a bare
+    # IndexError said nothing about.
+    err = _text_raising(_AnthropicResponse([], stop_reason="max_tokens"))
+    assert "max_tokens" in str(err)
+
+
+def test_a_response_with_no_text_block_lists_what_it_did_hold():
+    err = _text_raising(_AnthropicResponse([_Block("tool_use", id="t1")]))
+    assert "tool_use" in str(err)
+    assert "end_turn" in str(err)
+
+
+def test_a_blank_text_block_is_not_a_script():
+    # Whitespace parses as cleanly as an empty string does and reaches
+    # _split_script_response as a response with no labels in it, which
+    # blames the model's formatting for an empty answer.
+    err = _text_raising(_AnthropicResponse([_Block("text", text="   \n ")]))
+    assert isinstance(err, RuntimeError)
+    assert "no script text" in str(err)
+
+
+def test_a_retyped_content_is_reported_as_a_shape_problem():
+    err = _text_raising(_AnthropicResponse("HOOK: a"))
+    assert isinstance(err, RuntimeError)
+    assert "content" in str(err)
+    assert "list of content blocks" in str(err)
