@@ -96,7 +96,81 @@ class AnthropicScriptGenerator(ScriptGenerator):
             max_tokens=400,
             messages=[{"role": "user", "content": _script_prompt(topic, facts)}],
         )
-        return _split_script_response(response.content[0].text)
+        return _split_script_response(
+            _text_from_anthropic_response(response, self._model)
+        )
+
+
+def _text_from_anthropic_response(response, model: str) -> str:
+    """
+    Pull the written script out of a Messages API response, or say why
+    there isn't one.
+
+    This was the last external boundary in the project still read
+    blind. Every other one reports what actually went wrong: a status
+    from the F1 API is named rather than guessed at, Ollama's decoded
+    JSON has its shape checked instead of trusted, a voice backend that
+    exits zero and writes nothing is called out. The Anthropic path
+    read `response.content[0].text`, which assumes both that there is a
+    first block and that it is a text block, and neither is the API's
+    promise.
+
+    `content` is a list of blocks, not a string, and a model answering
+    with no blocks at all is an ordinary response rather than an error:
+    a `max_tokens` of 400 spent before the first token of the script is
+    written ends the turn with an empty list. Indexed blind that was
+    `IndexError: list index out of range`, which names the SDK's list
+    and nothing about the model, the budget, or this stage.
+
+    The first block also need not be the text one. A model running with
+    extended thinking emits a thinking block ahead of its answer, and
+    that block carries no `text` at all, so the old read raised an
+    AttributeError against an SDK class for a response that holds a
+    perfectly good script one position further along. ANTHROPIC_MODEL
+    is a documented override, so which model answers here is the
+    caller's choice and not something this code gets to assume the
+    shape of. Taking the first block that actually carries text leaves
+    an ordinary response parsed exactly as before and stops a reasoning
+    model from being a crash.
+
+    stop_reason rides along in the failure message because it is the
+    one field that separates the two reasons a response can arrive with
+    nothing to parse: a turn cut off at the token budget says
+    "max_tokens", and a turn that simply had nothing to say does not.
+    """
+    blocks = getattr(response, "content", None)
+    if not isinstance(blocks, list):
+        raise RuntimeError(
+            f"The Anthropic API's response for model '{model}' has a "
+            f"'content' of type {type(blocks).__name__} where this code "
+            f"expects a list of content blocks. _text_from_anthropic_response "
+            f"in pipeline/script_gen.py is the only code that reads it."
+        )
+
+    for block in blocks:
+        text = getattr(block, "text", None)
+        if isinstance(text, str) and text.strip():
+            return text
+
+    stop_reason = getattr(response, "stop_reason", None)
+    if stop_reason == "max_tokens":
+        detail = (
+            "The turn stopped at the token budget (stop_reason 'max_tokens') "
+            "before any script was written, so raise the max_tokens this "
+            "class sends or ask for a shorter script."
+        )
+    else:
+        kinds = ", ".join(
+            repr(getattr(b, "type", type(b).__name__)) for b in blocks
+        ) or "no blocks at all"
+        detail = (
+            f"It returned {kinds} and stop_reason {stop_reason!r}, none of "
+            f"which carries written text."
+        )
+    raise RuntimeError(
+        f"The Anthropic API returned no script text for model '{model}'. "
+        f"{detail}"
+    )
 
 
 def _body_lines(raw_lines) -> List[str]:
