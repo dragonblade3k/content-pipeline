@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import pytest
 
 import pipeline.pipeline as pipeline_module
-from pipeline.pipeline import Pipeline, canonical_topic
+from pipeline.pipeline import Pipeline, canonical_topic, caption_label
 from pipeline.research import Fact, FactSource, StaticF1FactSource, LiveF1ApiFactSource
 from pipeline.script_gen import Script, ScriptGenerator, TemplateScriptGenerator
 from pipeline.tts import EspeakVoice, VoiceSynth
@@ -161,6 +161,28 @@ def test_different_topics_still_get_different_skylines(captured_assembly):
 def test_the_caption_label_carries_no_surrounding_whitespace(captured_assembly):
     _pipeline().run(" monaco-1984 ")
     assert captured_assembly[-1]["label"] == "monaco 1984"
+
+
+def test_caption_label_leaves_a_topic_with_no_separators_alone():
+    assert caption_label("senna") == "senna"
+
+
+def test_the_caption_label_reads_every_topic_separator_as_a_word_break(captured_assembly):
+    # The README's own worked example for the live fact source. Both
+    # separators a topic is documented to hold are drawn as spaces, so
+    # the card is headed with a name instead of with an identifier.
+    _pipeline().run("max_verstappen-2024")
+    assert captured_assembly[-1]["label"] == "max verstappen 2024"
+
+
+def test_the_label_is_the_only_place_the_underscore_is_folded(captured_assembly):
+    # The other two things the topic reaches are keys, not prose. The
+    # hashtag may legally hold an underscore and that output is already
+    # published, and the driverId has to stay the id the API knows.
+    result = _pipeline().run("max_verstappen-2024")
+
+    assert result.topic == "max_verstappen-2024"
+    assert result.metadata.hashtags[-1] == "#Max_verstappen2024"
 
 
 def test_the_stages_are_handed_the_callers_own_spelling(captured_assembly):
