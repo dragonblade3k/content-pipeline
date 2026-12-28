@@ -60,6 +60,35 @@ def canonical_topic(topic: str) -> str:
     return topic.strip().lower()
 
 
+# The separators a topic is documented to hold, each read as a word break
+# when the topic is shown to a viewer rather than used as a key.
+_LABEL_SEPARATORS = str.maketrans({"-": " ", "_": " "})
+
+
+def caption_label(topic: str) -> str:
+    """
+    The topic as it is drawn across the top of every caption card.
+
+    A topic is an identifier, and the separators inside one are word
+    breaks to a reader. Only the hyphen was spelled as one. The
+    underscore is the other separator a topic is documented to hold: the
+    live fact source takes "<driverId>-<season>" pairs, and the README's
+    own worked example of one is "max_verstappen-2024", because Ergast
+    disambiguates Max against his father Jos, who also raced. So every
+    caption card of that clip was headed "MAX_VERSTAPPEN 2024", one
+    separator read as a space and the other left sitting inside a name,
+    on the very topic form the README puts in front of the reader first.
+
+    Nothing else derived from the topic changes with it, and that split
+    is the point. The hashtag keeps its underscore deliberately, since a
+    tag may legally hold one and folding it would rewrite output already
+    published, and the driverId in the API path has to stay the id the
+    API knows it by. This is the only place the topic is text somebody
+    reads instead of a key something is looked up by.
+    """
+    return topic.translate(_LABEL_SEPARATORS)
+
+
 class Pipeline:
     def __init__(
         self,
@@ -129,7 +158,7 @@ class Pipeline:
         out_path = self.output_dir / f"{topic}.mp4"
         video_path = assemble_video(
             voice_lines,
-            label=topic.replace("-", " "),
+            label=caption_label(topic),
             work_dir=work_dir / "frames",
             out_path=out_path,
             background=background,
