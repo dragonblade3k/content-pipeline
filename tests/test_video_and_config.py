@@ -307,6 +307,53 @@ def test_script_generator_from_env_selects_anthropic_without_checking_for_a_key(
         gen.generate("senna", [])
 
 
+def test_anthropic_model_defaults_when_nothing_names_one(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
+    from pipeline.script_gen import (
+        AnthropicScriptGenerator,
+        _DEFAULT_ANTHROPIC_MODEL,
+    )
+
+    assert AnthropicScriptGenerator()._model == _DEFAULT_ANTHROPIC_MODEL
+
+
+def test_anthropic_model_honours_the_environment_override(monkeypatch):
+    """ANTHROPIC_MODEL is documented in config.py as the override, and the
+    config path constructs this class with no argument, so the environment
+    is the only thing naming a model there."""
+    monkeypatch.setenv("ANTHROPIC_MODEL", "claude-haiku-4-5")
+    from pipeline.script_gen import AnthropicScriptGenerator
+
+    assert AnthropicScriptGenerator()._model == "claude-haiku-4-5"
+
+
+def test_anthropic_model_argument_beats_the_environment(monkeypatch):
+    """The caller's own argument is the more specific of the two and the one
+    written at the call site, so it wins. Read as
+    os.environ.get("ANTHROPIC_MODEL", model) the environment won instead,
+    and the argument was accepted, ignored, and never mentioned."""
+    monkeypatch.setenv("ANTHROPIC_MODEL", "claude-haiku-4-5")
+    from pipeline.script_gen import AnthropicScriptGenerator
+
+    assert AnthropicScriptGenerator("claude-opus-4-1")._model == "claude-opus-4-1"
+
+
+def test_both_llm_generators_resolve_their_model_the_same_way(monkeypatch):
+    """The two implementations of ScriptGenerator that take a model used to
+    disagree about how the argument and the environment compose: Ollama let
+    the argument win, Anthropic let the environment win. Same interface,
+    same kind of setting, opposite precedence, which is the part that made
+    it a bug rather than a preference."""
+    monkeypatch.setenv("ANTHROPIC_MODEL", "env-anthropic")
+    monkeypatch.setenv("OLLAMA_MODEL", "env-ollama")
+    from pipeline.script_gen import AnthropicScriptGenerator, OllamaScriptGenerator
+
+    assert AnthropicScriptGenerator()._model == "env-anthropic"
+    assert OllamaScriptGenerator()._model == "env-ollama"
+    assert AnthropicScriptGenerator("passed")._model == "passed"
+    assert OllamaScriptGenerator("passed")._model == "passed"
+
+
 def test_script_generator_from_env_rejects_unknown_choice(monkeypatch):
     monkeypatch.setenv("PIPELINE_SCRIPT", "claude")
     from pipeline.config import script_generator_from_env
