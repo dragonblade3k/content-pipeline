@@ -69,16 +69,41 @@ class TemplateScriptGenerator(ScriptGenerator):
         return Script(hook=hook, lines=lines, cta=cta)
 
 
+# The model this class asks for when nothing else names one. Spelled here
+# rather than as a parameter default so there is one place to read it, which
+# is what config.py's "see script_gen.py for the default" points at.
+_DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-5-20250929"
+
+
 class AnthropicScriptGenerator(ScriptGenerator):
     """
     Real LLM backed script writer. Reads ANTHROPIC_API_KEY from the
     environment, a key is never hardcoded in source. Raises a clear
     error if the key is missing instead of failing silently or quietly
     falling back to something else.
+
+    Which model answers is settled the way OllamaScriptGenerator below
+    settles it: an argument passed here wins, ANTHROPIC_MODEL is the
+    override when nothing was passed, and _DEFAULT_ANTHROPIC_MODEL is
+    the floor. The two implementations of this interface disagreed on
+    that order. This one read `os.environ.get("ANTHROPIC_MODEL", model)`,
+    so the environment beat its own caller: anyone constructing
+    AnthropicScriptGenerator("claude-opus-4-1") on a machine with
+    ANTHROPIC_MODEL exported got the exported model instead, with the
+    argument accepted, ignored, and nothing said about it. The argument
+    is the more specific instruction of the two and the one written at
+    the call site, so it is the one that holds.
+
+    It also read as though it could not happen: the signature carried
+    the model id as its parameter default, which is what a reader and
+    `help()` both see, while the value that actually reached the API
+    came from the environment.
     """
 
-    def __init__(self, model: str = "claude-sonnet-4-5-20250929"):
-        self._model = os.environ.get("ANTHROPIC_MODEL", model)
+    def __init__(self, model: Optional[str] = None):
+        self._model = model or os.environ.get(
+            "ANTHROPIC_MODEL", _DEFAULT_ANTHROPIC_MODEL
+        )
 
     def generate(self, topic: str, facts: List[Fact]) -> Script:
         api_key = os.environ.get("ANTHROPIC_API_KEY")
