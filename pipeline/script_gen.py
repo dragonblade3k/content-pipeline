@@ -59,11 +59,48 @@ class TemplateScriptGenerator(ScriptGenerator):
     }
     _DEFAULT_HOOK = "Here's something worth knowing about Formula 1."
 
+    @classmethod
+    def _hook_for(cls, facts: List[Fact]) -> str:
+        """
+        The hook, chosen from the first fact whose category this generator
+        has one for rather than from the first fact alone.
+
+        Only facts[0].category was consulted, so a topic that led with a
+        category outside the table took _DEFAULT_HOOK even when a later
+        fact named one that is in it. That is not a topic the table has
+        nothing to say about, it is a topic whose covered category happens
+        not to be first, and the difference is visible: the hook is also
+        what metadata.py turns into the clip's title and caption.
+
+        "ground-effect-2022", one of the five topics this repo ships,
+        is exactly that case. It leads with 'regulation', which the table
+        does not cover, and its second fact is 'engineering', which it
+        does, so the clip went out titled "Here's something worth knowing
+        about Formula 1" while the other four shipped topics each got a
+        hook about what they are actually about. The data needed to do
+        better was already in the file and already being read.
+
+        The tradeoff is that the hook can now introduce an angle the
+        second or third fact raises rather than the first one. That is
+        worth taking: a hook drawn from a fact the clip really does make
+        is a weaker match than one drawn from the lead fact, but a far
+        better one than a sentence that describes nothing in the clip at
+        all.
+
+        _DEFAULT_HOOK still answers the case it was written for, a topic
+        none of whose facts carry a covered category, which is what keeps
+        the README's promise that a new topic needs no code change true.
+        """
+        for fact in facts:
+            hook = cls._HOOKS.get(fact.category)
+            if hook is not None:
+                return hook
+        return cls._DEFAULT_HOOK
+
     def generate(self, topic: str, facts: List[Fact]) -> Script:
         if not facts:
             raise ValueError(f"No facts to build a script from for '{topic}'")
-        lead_category = facts[0].category
-        hook = self._HOOKS.get(lead_category, self._DEFAULT_HOOK)
+        hook = self._hook_for(facts)
         lines = [fact.text for fact in facts]
         cta = "Follow for more Formula 1 history, one fact at a time."
         return Script(hook=hook, lines=lines, cta=cta)
