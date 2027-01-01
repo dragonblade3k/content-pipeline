@@ -275,6 +275,71 @@ def test_template_script_generator_raises_on_empty_facts():
         TemplateScriptGenerator().generate("empty-topic", [])
 
 
+def test_template_hook_comes_from_the_lead_fact_when_it_has_one():
+    """
+    The lead fact still chooses the hook whenever the table covers its
+    category, which is the four shipped topics that were already right.
+    The fall through added for the fifth must not reorder the other four.
+    """
+    facts = [Fact(text="a", category="rivalry"), Fact(text="b", category="record")]
+    script = TemplateScriptGenerator().generate("t", facts)
+
+    assert script.hook == TemplateScriptGenerator._HOOKS["rivalry"]
+
+
+def test_template_hook_falls_through_to_a_later_covered_category():
+    """
+    A topic leading with a category the table does not cover is not a
+    topic the table has nothing to say about, so the first fact that does
+    name a covered category supplies the hook rather than the generic one.
+    Reading only facts[0] sent this straight to _DEFAULT_HOOK.
+    """
+    facts = [
+        Fact(text="a", category="regulation"),
+        Fact(text="b", category="engineering"),
+        Fact(text="c", category="history"),
+    ]
+    script = TemplateScriptGenerator().generate("t", facts)
+
+    assert script.hook == TemplateScriptGenerator._HOOKS["engineering"]
+    assert script.hook != TemplateScriptGenerator._DEFAULT_HOOK
+
+
+def test_template_hook_stays_generic_when_no_fact_has_a_covered_category():
+    """
+    The default still answers the case it was written for. This is what
+    keeps the README's "add a topic, no code changes needed" promise
+    true, so a topic built entirely from categories the table has never
+    heard of has to keep running rather than fail to find a hook.
+    """
+    facts = [Fact(text="a", category="track"), Fact(text="b", category="atmosphere")]
+    script = TemplateScriptGenerator().generate("t", facts)
+
+    assert script.hook == TemplateScriptGenerator._DEFAULT_HOOK
+
+
+def test_no_shipped_topic_gets_the_generic_hook():
+    """
+    Every topic shipped in the data file names a covered category
+    somewhere in its facts, so none of them should be narrated and titled
+    with the catch all sentence. "ground-effect-2022" was: it leads with
+    'regulation' and carries 'engineering' and 'history' further down, and
+    only the lead was read, so its clip went out titled "Here's something
+    worth knowing about Formula 1" while the other four got a hook about
+    their own subject. The hook is the title and the caption too, by way
+    of metadata.py, so this was visible on the finished clip and not only
+    in the spoken line.
+    """
+    source = StaticF1FactSource()
+    generator = TemplateScriptGenerator()
+    for topic in source.topics():
+        script = generator.generate(topic, source.get_facts(topic))
+        assert script.hook != TemplateScriptGenerator._DEFAULT_HOOK, (
+            f"{topic} is narrated and titled with the generic hook even "
+            f"though its facts name a category the hook table covers"
+        )
+
+
 def test_metadata_title_is_never_longer_than_60_chars():
     source = StaticF1FactSource()
     for topic in source.topics():
